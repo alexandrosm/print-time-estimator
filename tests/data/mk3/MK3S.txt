@@ -1,0 +1,29 @@
+FIRMWARE_NAME:Prusa-Firmware 3.14.1+8237_0 based on Marlin FIRMWARE_URL:https://github.com/prusa3d/Prusa-Firmware PROTOCOL_VERSION:1.0 MACHINE_TYPE:Prusa i3 MK3S EXTRUDER_COUNT:1
+echo:Steps per unit:
+echo:  M92 X100.00 Y100.00 Z400.00 E280.00
+echo:UStep resolution: 
+echo: M350 X16 Y16 Z16 E32
+echo:Maximum feedrates - normal (mm/s):
+echo:  M203 X200.00 Y200.00 Z12.00 E120.00
+echo:Maximum feedrates - stealth (mm/s):
+echo:  M203 X100.00 Y100.00 Z12.00 E120.00
+echo:Maximum acceleration - normal (mm/s2):
+echo:  M201 X1000 Y1000 Z200 E5000
+echo:Maximum acceleration - stealth (mm/s2):
+echo:  M201 X960 Y960 Z200 E5000
+echo:Acceleration: P=print, R=retract, T=travel
+echo:  M204 P1250.00 R1250.00 T1250.00
+echo:Advanced variables: S=Min feedrate (mm/s), T=Min travel feedrate (mm/s), B=minimum segment time (us), X=maximum XY jerk (mm/s),  Z=maximum Z jerk (mm/s),  E=maximum E jerk (mm/s)
+echo:  M205 S0.00 T0.00 B20000 X10.00 Y10.00 Z0.40 E4.50
+echo:Home offset (mm):
+echo:  M206 X0.00 Y0.00 Z0.00
+echo:Retract: S=Length (mm) F:Speed (mm/m) Z: ZLift (mm)
+echo:   M207 S3.00 F2700.00 Z0.00
+echo:Recover: S=Extra length (mm) F:Speed (mm/m)
+echo:   M208 S0.00 F480.00
+echo:Auto-Retract: S=0 to disable, 1 to interpret extrude-only moves as retracts or recoveries
+echo:   M209 S0
+echo:Filament settings: Disabled
+echo:Linear advance settings:echo:   M900 K0.00
+echo:Arc Settings: P:Max length(mm) S:Min length (mm) N:Corrections R:Min segments F:Segments/sec.
+echo:  M214 P1.00 S0.50 N25 R20 F0

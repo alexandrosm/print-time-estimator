@@ -1,0 +1,103 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: style and oldest Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: rustup toolchain install 1.75 --profile minimal
+      - run: cargo +1.75 test --release --locked
+
+  build:
+    name: ${{ matrix.for }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - for: windows
+            on: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - for: mac
+            on: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - for: linux
+            on: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - for: raspberry-pi
+            on: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+          - for: raspberry-pi-32bit
+            on: ubuntu-24.04
+            targets: arm-unknown-linux-musleabihf
+    runs-on: ${{ matrix.on }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The program should need nothing else on the computer.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_ARM_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@v7
+      # Lets this computer run programs for the Raspberry Pi.
+      - if: matrix.for == 'raspberry-pi-32bit'
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+      - run: |
+          for target in ${{ matrix.targets }}; do
+            rustup target add $target
+            cargo test --release --locked --target $target
+            cargo build --release --locked --target $target
+          done
+      - run: |
+          mkdir program
+          if [ ${{ matrix.for }} = mac ]; then
+            lipo -create target/*-apple-darwin/release/print-time-estimator -output program/print-time-estimator
+          else
+            cp target/*/release/print-time-estimator$([ ${{ matrix.for }} = windows ] && echo .exe) program
+          fi
+          program/print-time-estimator --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.for }}
+          path: program
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+      - run: |
+          mkdir release
+          for folder in programs/*; do
+            cp LICENSE "$folder"
+            chmod +x "$folder"/print-time-estimator*
+            name="$PWD/release/print-time-estimator-$(basename "$folder")"
+            if [ -f "$folder/print-time-estimator.exe" ]; then
+              (cd "$folder" && zip "$name.zip" *)
+            else
+              tar -C "$folder" -czf "$name.tar.gz" LICENSE print-time-estimator
+            fi
+          done
+          cd release
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,67 @@
+{
+ "3.6.4": {
+  "seconds": 71.658233333,
+  "moves": 687,
+  "savings": {
+   "Print speed": 10.897241332999997,
+   "Travel speed": 1.1617946659999916,
+   "Acceleration": 0.746449333000001,
+   "Corner speed": 0.4320560000000029,
+   "Extruder corner speed": 0.0,
+   "Top speed": 0.0,
+   "Z moves": 0.06406933299999196,
+   "Retraction": 0.089579999999998,
+   "Look-ahead": 0.0029760000000038644,
+   "Stops between moves": 0.2112199999999973,
+   "Input shaper waits": 0.3769266660000028
+  }
+ },
+ "3.7.1": {
+  "seconds": 69.211724,
+  "moves": 685,
+  "savings": {
+   "Print speed": 11.221193333000002,
+   "Travel speed": 1.2081466670000083,
+   "Acceleration": 0.4097586670000055,
+   "Corner speed": 0.3177613330000071,
+   "Extruder corner speed": 0.0035453330000052574,
+   "Top speed": 0.0,
+   "Z moves": 0.05621333300000231,
+   "Retraction": 0.08132666699999902,
+   "Look-ahead": 0.0,
+   "Input shaper waits": 0.10963999999999885
+  }
+ },
+ "3.7.1-6HC": {
+  "seconds": 70.042458667,
+  "moves": 685,
+  "savings": {
+   "Print speed": 11.097066667000007,
+   "Travel speed": 1.1987493339999986,
+   "Acceleration": 0.5547346670000053,
+   "Corner speed": 0.33340133400000127,
+   "Extruder corner speed": 0.0,
+   "Top speed": 0.0,
+   "Z moves": 0.05735066700000857,
+   "Retraction": 0.08301733400000444,
+   "Look-ahead": 0.0,
+   "Stops between moves": 0.14981600000000128
+  }
+ },
+ "3.6.4-delta": {
+  "seconds": 71.495765333,
+  "moves": 6627
+ },
+ "3.6.4-corexz": {
+  "seconds": 71.334445333,
+  "moves": 3354
+ },
+ "3.7.1-delta": {
+  "seconds": 69.037272,
+  "moves": 6625
+ },
+ "3.7.1-corexz": {
+  "seconds": 68.970272,
+  "moves": 3352
+ }
+}

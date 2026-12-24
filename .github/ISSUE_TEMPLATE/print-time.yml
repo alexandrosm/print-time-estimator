@@ -1,0 +1,26 @@
+name: A print took longer or shorter
+description: Compare a real print with the planned time
+body:
+  - type: input
+    attributes:
+      label: Printer and firmware version
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: How long the print took
+      description: What the printer says at the end. Mention it if that includes heating or homing.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What the tool printed
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: The G-code and the printer's settings
+      description: Attach both files, zipped if GitHub refuses them. A config.g can hold passwords, so take those out first.
+    validations:
+      required: true

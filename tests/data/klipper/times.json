@@ -1,0 +1,54 @@
+{
+ "cartesian": {
+  "seconds": 160.57615719626318,
+  "moves": 563
+ },
+ "corexy": {
+  "seconds": 122.14465232866044,
+  "moves": 790
+ },
+ "corexz": {
+  "seconds": 147.16322217931713,
+  "moves": 481
+ },
+ "hybrid_corexy": {
+  "seconds": 142.1153726317969,
+  "moves": 433
+ },
+ "delta": {
+  "seconds": 149.9400958222747,
+  "moves": 479
+ },
+ "limited_corexy": {
+  "seconds": 149.72469212267703,
+  "moves": 505
+ },
+ "limited_cartesian": {
+  "seconds": 146.56065734913736,
+  "moves": 462
+ },
+ "limited_corexz": {
+  "seconds": 144.18522376831197,
+  "moves": 447
+ },
+ "kalico_hop": {
+  "seconds": 170.08799162946121,
+  "moves": 464
+ },
+ "sliced": {
+  "seconds": 53.96004846263067,
+  "moves": 2187,
+  "savings": {
+   "Print speed": 3.4412272492931564,
+   "Travel speed": 0.0,
+   "Acceleration": 2.6381394683126445,
+   "Corner speed": 1.167034116869715,
+   "Extruder corner speed": 0.008467589962911859,
+   "Z moves": 0.5000722528663175,
+   "Top speed": 0.07271091931819029,
+   "Cruise reserve": 1.2478655735713033,
+   "Retraction": 0.28866176096800444,
+   "together": 9.522823313924079
+  }
+ }
+}

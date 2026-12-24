@@ -1,0 +1,30 @@
+{
+ "MK3S": {
+  "seconds": 73.681867,
+  "moves": 675,
+  "savings": {
+   "Print speed": 10.332733999999995,
+   "Travel speed": 1.0654660000000007,
+   "Acceleration": 1.0944554999999951,
+   "Corner speed": 0.8492519999999928,
+   "Top speed": 0.0,
+   "Z moves": 0.03161049999999932,
+   "Retraction": 0.16026349999999923,
+   "Extruder corner speed": 0.007220500000002517
+  }
+ },
+ "MK2.5S": {
+  "seconds": 73.6775715,
+  "moves": 675,
+  "savings": {
+   "Print speed": 10.332738999999997,
+   "Travel speed": 1.0654660000000007,
+   "Acceleration": 1.094590999999994,
+   "Corner speed": 0.8492135000000047,
+   "Top speed": 0.0,
+   "Z moves": 0.03161049999999932,
+   "Retraction": 0.16100249999999505,
+   "Extruder corner speed": 0.008601999999996224
+  }
+ }
+}

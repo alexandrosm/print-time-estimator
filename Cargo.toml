@@ -1,0 +1,18 @@
+[package]
+name = "print-time-estimator"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0-only"
+description = "Shows which limit is costing a 3D print time, and how much raising it would save"
+repository = "https://github.com/alexandrosm/print-time-estimator"
+
+[dependencies]
+glob = "0.3"
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

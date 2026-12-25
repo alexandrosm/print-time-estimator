@@ -26,7 +26,7 @@ MODELS = {
     "iX": (4, 1, 0),
 }
 # This one has every kind of command in it.
-PRINT = random_print(1433, advance="M572 S", size=600)
+PRINT = random_print(16978, advance="M572 S", size=600)
 MARLIN = "lib/Marlin/Marlin/src"
 STEPPING = "feature/precise_stepping/"
 SHAPER = "feature/input_shaper/input_shaper"

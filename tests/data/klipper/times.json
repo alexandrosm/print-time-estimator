@@ -1,54 +1,70 @@
 {
  "cartesian": {
-  "seconds": 160.57615719626318,
+  "seconds": 100.57615719626307,
   "moves": 563
  },
  "corexy": {
-  "seconds": 122.14465232866044,
+  "seconds": 62.144652328660385,
   "moves": 790
  },
  "corexz": {
-  "seconds": 147.16322217931713,
+  "seconds": 87.16322217931727,
   "moves": 481
  },
  "hybrid_corexy": {
-  "seconds": 142.1153726317969,
+  "seconds": 82.13637263179672,
   "moves": 433
  },
  "delta": {
-  "seconds": 149.9400958222747,
+  "seconds": 89.94009582227464,
   "moves": 479
  },
  "limited_corexy": {
-  "seconds": 149.72469212267703,
+  "seconds": 89.74569212267696,
   "moves": 505
  },
  "limited_cartesian": {
-  "seconds": 146.56065734913736,
+  "seconds": 86.58165734913747,
   "moves": 462
  },
  "limited_corexz": {
-  "seconds": 144.18522376831197,
+  "seconds": 84.18522376831191,
   "moves": 447
  },
  "kalico_hop": {
-  "seconds": 170.08799162946121,
+  "seconds": 110.08799162946121,
   "moves": 464
  },
  "sliced": {
-  "seconds": 53.96004846263067,
+  "seconds": 53.960048462630496,
   "moves": 2187,
   "savings": {
-   "Print speed": 3.4412272492931564,
+   "Print speed": 3.4412272492931635,
    "Travel speed": 0.0,
-   "Acceleration": 2.6381394683126445,
-   "Corner speed": 1.167034116869715,
+   "Acceleration": 2.6381394683121897,
+   "Corner speed": 1.1670341168692957,
    "Extruder corner speed": 0.008467589962911859,
-   "Z moves": 0.5000722528663175,
-   "Top speed": 0.07271091931819029,
-   "Cruise reserve": 1.2478655735713033,
-   "Retraction": 0.28866176096800444,
-   "together": 9.522823313924079
+   "Z moves": 0.5000722528660333,
+   "Top speed": 0.07271091931818319,
+   "Cruise reserve": 1.2478655735711115,
+   "Retraction": 0.28866176096801155,
+   "together": 9.522823313923979
   }
+ },
+ "deltesian": {
+  "seconds": 37.69158217111032,
+  "moves": 799
+ },
+ "polar": {
+  "seconds": 35.556469896455155,
+  "moves": 390
+ },
+ "rotary_delta": {
+  "seconds": 22.30018459916668,
+  "moves": 396
+ },
+ "winch": {
+  "seconds": 12.042073883964488,
+  "moves": 676
  }
 }

@@ -1,0 +1,44 @@
+FIRMWARE_NAME:Marlin 2.0.0 (GitHub) SOURCE_CODE_URL:https://github.com/MarlinFirmware/Marlin PROTOCOL_VERSION:1.0 MACHINE_TYPE:3D Printer EXTRUDER_COUNT:1 UUID:cede2a2f-41a2-4748-9b12-c55c62f367ff
+Cap:SERIAL_XON_XOFF:0
+Cap:BINARY_FILE_TRANSFER:0
+Cap:EEPROM:0
+Cap:VOLUMETRIC:1
+Cap:AUTOREPORT_TEMP:1
+Cap:PROGRESS:0
+Cap:PRINT_JOB:1
+Cap:AUTOLEVEL:0
+Cap:Z_PROBE:0
+Cap:LEVELING_DATA:0
+Cap:BUILD_PERCENT:0
+Cap:SOFTWARE_POWER:0
+Cap:TOGGLE_LIGHTS:0
+Cap:CASE_LIGHT_BRIGHTNESS:0
+Cap:EMERGENCY_PARSER:0
+Cap:PROMPT_SUPPORT:0
+Cap:AUTOREPORT_SD_STATUS:0
+Cap:THERMAL_PROTECTION:1
+Cap:MOTION_MODES:0
+Cap:CHAMBER_TEMPERATURE:0
+echo:  G21    ; Units in mm (mm)
+
+echo:Filament settings: Disabled
+echo:  M200 D3.000000
+echo:  M200 D0
+echo:Steps per unit:
+echo: M92 X80.000000 Y80.000000 Z4000.000000 E500.000000
+echo:Maximum feedrates (units/s):
+echo:  M203 X300.000000 Y300.000000 Z5.000000 E25.000000
+echo:Maximum Acceleration (units/s2):
+echo:  M201 X3000.000000 Y3000.000000 Z100.000000 E10000.000000
+echo:Acceleration (units/s2): P<print_accel> R<retract_accel> T<travel_accel>
+echo:  M204 P3000.000000 R3000.000000 T3000.000000
+echo:Advanced: B<min_segment_time_us> S<min_feedrate> T<min_travel_feedrate> X<max_x_jerk> Y<max_y_jerk> Z<max_z_jerk> E<max_e_jerk>
+echo:  M205 B20000.000000 S0.000000 T0.000000 X10.000000 Y10.000000 Z0.300000 E5.000000
+echo:Home offset:
+echo:  M206 X0.000000 Y0.000000 Z0.000000
+echo:PID settings:
+echo:  M301 P22.200001 I1.080000 D114.000000
+#define S_CURVE_ACCELERATION
+#define ADAPTIVE_STEP_SMOOTHING
+#define BLOCK_BUFFER_SIZE 8
+#define MIN_STEPS_PER_SEGMENT 4

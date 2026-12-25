@@ -26,7 +26,7 @@ FORWARD = {
     + ["GCodes/GCodeBuffer/GCodeBuffer.h", "Endstops/EndstopsManager.h"],
 }
 # This one has every kind of command in it.
-PRINT = random_print(380, firmware_retraction=True, advance="M572 D0 S", size=600)
+PRINT = random_print(1433, firmware_retraction=True, advance="M572 D0 S", size=700)
 KINDS = {"delta": "M665 R105 L215 B85 H250", "corexz": "M669 K2 S50 T0.5"}
 
 

@@ -1,11 +1,13 @@
 """Ask Marlin itself how long G-code takes, and compare with tests/data/marlin and with the tool.
 
-This compiles Marlin for Linux with marlin.cpp in place of the hardware timers. Everything else is Marlin's own code.
-It needs Linux, PlatformIO and checkouts of Marlin 2.0.7.2 or newer:
+This compiles Marlin for Linux with marlin.cpp in place of the hardware timers, and gives it the timer and processor
+speed of common 32-bit boards. Everything else is Marlin's own code. It needs Linux, PlatformIO and checkouts of Marlin
+2.0.0 or newer:
 
     python3 tests/firmware/marlin.py path/to/Marlin... [--random 200] [--write]
 """
 
+import contextlib
 import json
 import random
 import re
@@ -36,22 +38,36 @@ OPTIONS = {
     "corexyjerk": ["COREXY", "CLASSIC_JERK"],
     "buf32": ["FWRETRACT", "BLOCK_BUFFER_SIZE 32"],
     "scurve": ["S_CURVE_ACCELERATION"],
+    # What Creality and others have in some of theirs.
+    "maker": [
+        "CLASSIC_JERK",
+        "S_CURVE_ACCELERATION",
+        "ADAPTIVE_STEP_SMOOTHING",
+        "BLOCK_BUFFER_SIZE 8",
+        "MIN_STEPS_PER_SEGMENT 4",
+    ],
+    "smooth": ["ADAPTIVE_STEP_SMOOTHING", "LIN_ADVANCE"],
     "corexz": ["COREXZ", *TALL],
     "markforged": ["MARKFORGED_XY", "CLASSIC_JERK"],
     "delta": [*DELTA, "CLASSIC_JERK", "LIN_ADVANCE", "DEFAULT_EJERK 10.0"],
 }
+# All that gets built of versions other than the last of 2.0, 2.1 and 2.1.3.
+FEW = ("jd", "jerk", "jdla", "maker")
 KINDS = ("CORE", "MARKFORGED")
 # The tool has to be told these, because M115 and M503 don't.
-UNSEEN = (*KINDS, "BLOCK_BUFFER_SIZE", "S_CURVE_ACCELERATION")
+UNSEEN = (*KINDS, "BLOCK_BUFFER_SIZE", "S_CURVE_ACCELERATION", "ADAPTIVE_STEP_SMOOTHING", "MIN_STEPS_PER_SEGMENT")
 # This one has every kind of command in it.
-PRINT = centred(random_print(380, firmware_retraction=True, advance="M900 K", size=600))
+PRINT = centred(random_print(1433, firmware_retraction=True, advance="M900 K", size=700))
+
+
+def version_of(source):
+    return re.search(r'SHORT_BUILD_VERSION "(.+)"', (source / "Marlin/src/inc/Version.h").read_text())[1]
 
 
 def build(job):
     """Compile one variant, unless that was done before."""
     source, options = job
-    version = re.search(r'SHORT_BUILD_VERSION "(.+)"', (source / "Marlin/src/inc/Version.h").read_text())[1]
-    name = f"{version}-{options}"
+    name = f"{version_of(source)}-{options}"
     folder = BUILDS / f"marlin-{name}"
     program = folder / ".pio/build/linux_native/program"
     if program.exists():
@@ -65,16 +81,29 @@ def build(job):
 
     simulated = "BOARD_SIMULATED" in (folder / "Marlin/src/core/boards.h").read_text()
     board = "BOARD_SIMULATED" if simulated else "BOARD_LINUX_RAMPS"
-    for option in [f"MOTHERBOARD {board}", *OPTIONS[options]]:
+    drivers = [f"{motor}_DRIVER_TYPE A4988" for motor in ("X", "Y", "Z", "E0")]
+    for option in [f"MOTHERBOARD {board}", *drivers, *OPTIONS[options]]:
         define = rf"(?m)^(\s*)(//\s*)?#define {option.split()[0]}\b.*$"
         for config in ("Configuration.h", "Configuration_adv.h"):
             edit(config, lambda text: re.sub(define, rf"\1#define {option}", text))
-    hal = "src/HAL/LINUX"
+    has = lambda path: (folder / "Marlin/src" / path).exists()
+    hal = "src/HAL/LINUX" if has("HAL/LINUX") else "src/HAL/HAL_LINUX"
     main = Path(__file__).with_name("marlin.cpp").read_text()
-    if "extern MarlinState marlin_state" in (folder / "Marlin/src/MarlinCore.h").read_text():
+    if not has("module/settings.h"):
+        main = main.replace("module/settings.h", "module/configuration_store.h")
+    if not has("MarlinCore.h"):
+        main = main.replace("MarlinCore.h", "Marlin.h")
+    elif "extern MarlinState marlin_state" in (folder / "Marlin/src/MarlinCore.h").read_text():
         main = "#define HAS_MARLIN_STATE\n" + main
+    if "extern xyze_pos_t current_position" in (folder / "Marlin/src/module/motion.h").read_text():
+        main = "#define OLD_MOTION\n" + main
     edit(f"{hal}/main.cpp", lambda _: main)
-    edit(f"{hal}/timers.cpp", lambda _: "")
+    timers = "timers" if has(f"{hal[4:]}/timers.cpp") else "HAL_timers_LINUX"
+    edit(f"{hal}/{timers}.cpp", lambda _: "")
+    edit(f"{hal}/{timers}.h", lambda text: re.sub(r"(#define HAL_TIMER_RATE\s+)\(.*?\) / 4\)", r"\g<1>2000000", text))
+    edit(f"{hal}/HAL.h", lambda text: re.sub(r"(#define F_CPU\s+)100000000", r"\g<1>72000000", text))
+    # The pauses between pulses would take real time.
+    edit(f"{hal}/hardware/Clock.h", lambda text: re.sub(r"std::this_thread::sleep_for\(.*\);", "", text))
     if "idletask" in (folder / "Marlin" / hal / "HAL.h").read_text():
         idle = "static void idletask() { extern void motors_run(); motors_run(); }"
         edit(f"{hal}/HAL.h", lambda text: text.replace("static void idletask() {}", idle))
@@ -92,6 +121,14 @@ def build(job):
     pins = "#pragma once\n#define VALID_PIN(p) isValidPin(p)\n"
     pins += "#define DIGITAL_PIN_TO_ANALOG_PIN(p) digitalPinToAnalogIndex(p)\n"
     edit(f"{hal}/include/pinmapping.h", lambda text: text if "VALID_PIN(const" in text else pins + text)
+    # Older scripts need a part of PlatformIO that is gone, to split the names of libraries.
+    stand_in = "import sys\nfrom unittest.mock import MagicMock\npackage = MagicMock()\n"
+    stand_in += "package.PackageManager.parse_pkg_uri = lambda name: (name, None, None)\n"
+    stand_in += "sys.modules.update({'platformio.managers': MagicMock(), 'platformio.managers.package': package})\n"
+    for script in folder.glob("buildroot/share/PlatformIO/scripts/*.py"):
+        text = script.read_text()
+        if "platformio.managers" in text and "platformio.package" not in text:
+            script.write_text(stand_in + text)
     out = subprocess.run(["pio", "run", "-s", "-e", "linux_native"], cwd=folder, capture_output=True, text=True)
     if not program.exists():
         errors = [line for line in out.stderr.splitlines() if "error" in line]
@@ -125,7 +162,7 @@ def changes(replies, tall):
     """The print, with the settings and speeds that a user would change to raise each limit."""
     across = "XYZ" if tall else "XY"
     now = "".join(f"{code}\n" for code in re.findall(r"(?m)^echo:\s*(M20[134578] .*)$", replies))
-    now = now.replace(" J0.01", " J0.013")  # M503 rounds it
+    now = re.sub(r" J0\.01\b", " J0.013", now)  # newer versions round it
     classic = " J0" not in now
     edits = {
         "Print speed": now + faster(PRINT, "print"),
@@ -145,8 +182,10 @@ def main():
     options = arguments(__doc__, "folders with Marlin's source")
     # The first time it runs it sets itself up, which goes wrong if several do.
     subprocess.run(["pio", "settings", "get"], capture_output=True)
+    full = lambda source: version_of(source) in ("2.0.9.7", "2.1.3") or version_of(source).startswith("2.1.2")
+    jobs = [(source, name) for source in options.checkouts for name in (OPTIONS if full(source) else FEW)]
     with ThreadPoolExecutor(4) as pool:
-        programs = dict(pool.map(build, [(source, name) for source in options.checkouts for name in OPTIONS]))
+        programs = dict(pool.map(build, jobs))
     replies = {name: settings(name, program) for name, program in programs.items()}
     jobs = {(name, None): PRINT for name in programs}
     for name in programs:
@@ -162,7 +201,13 @@ def main():
         def ask(job):
             gcode = path(job).with_name(path(job).name + ".gcode")
             gcode.write_text(jobs[job])
-            out = subprocess.run([programs[job[0]], gcode], capture_output=True, text=True, timeout=120)
+            # On a busy computer it gets stuck now and then.
+            for patience in (60, 120, 240):
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    out = subprocess.run([programs[job[0]], gcode], capture_output=True, text=True, timeout=patience)
+                    break
+            else:
+                sys.exit(f"{gcode.name} got stuck")
             answer = json.loads(out.stdout.splitlines()[-1])
             return gcode, (answer["seconds"], answer["moves"])
 
@@ -172,7 +217,7 @@ def main():
             seconds, moves = answers[name, None][1]
             results[name] = {"seconds": seconds, "moves": moves}
             saved = {limit: seconds - t for (n, limit), (_, (t, _)) in answers.items() if n == name and isinstance(limit, str)}
-            if name.endswith("-jd"):
+            if name.endswith("-jd") and name[:-2] + "buf32" in programs:
                 saved["Look-ahead"] = seconds - answers[name[:-2] + "buf32", None][1][0]
             if saved:
                 results[name]["savings"] = saved

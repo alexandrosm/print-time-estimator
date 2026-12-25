@@ -1,30 +1,30 @@
 {
  "MK3S": {
-  "seconds": 73.681867,
-  "moves": 675,
+  "seconds": 88.138946533,
+  "moves": 821,
   "savings": {
-   "Print speed": 10.332733999999995,
-   "Travel speed": 1.0654660000000007,
-   "Acceleration": 1.0944554999999951,
-   "Corner speed": 0.8492519999999928,
+   "Print speed": 9.340003967000001,
+   "Travel speed": 2.9671325679999967,
+   "Acceleration": 1.6882247919999998,
+   "Corner speed": 0.9739608759999925,
    "Top speed": 0.0,
-   "Z moves": 0.03161049999999932,
-   "Retraction": 0.16026349999999923,
-   "Extruder corner speed": 0.007220500000002517
+   "Z moves": 0.0721740719999957,
+   "Retraction": 0.2086563109999986,
+   "Extruder corner speed": 0.09201812699998868
   }
  },
  "MK2.5S": {
-  "seconds": 73.6775715,
-  "moves": 675,
+  "seconds": 88.122642517,
+  "moves": 821,
   "savings": {
-   "Print speed": 10.332738999999997,
-   "Travel speed": 1.0654660000000007,
-   "Acceleration": 1.094590999999994,
-   "Corner speed": 0.8492135000000047,
+   "Print speed": 9.339958191000008,
+   "Travel speed": 2.9671249390000014,
+   "Acceleration": 1.6885452270000059,
+   "Corner speed": 0.9732360840000069,
    "Top speed": 0.0,
-   "Z moves": 0.03161049999999932,
-   "Retraction": 0.16100249999999505,
-   "Extruder corner speed": 0.008601999999996224
+   "Z moves": 0.07208251900000562,
+   "Retraction": 0.2067108150000081,
+   "Extruder corner speed": 0.08881378200000256
   }
  }
 }

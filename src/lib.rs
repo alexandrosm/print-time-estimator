@@ -5,16 +5,20 @@
 //! raised, and a [`Planner`] that decides how fast each move goes. [`run`] takes the function that picks a
 //! firmware, so another crate can add its own in front of the ones here.
 
+pub mod bambu;
 pub mod bgcode;
 pub mod buddy;
 pub mod gcode;
 pub mod klipper;
+pub mod makers;
 pub mod marlin;
 pub mod mk3;
 pub mod plan;
 pub mod report;
 pub mod reprap;
+pub mod zip;
 
+use std::f64::consts::TAU;
 use std::fs;
 use std::path::Path;
 
@@ -44,8 +48,28 @@ pub trait Firmware: Clone {
     /// Call [`Reader::limits_changed`] if it changed any.
     fn command(&mut self, command: &Command, reader: &mut Reader) -> Result<bool, String>;
 
-    /// How many straight lines a G2 or G3 arc becomes.
+    /// How far a G2 or G3 arc turns, in radians, and below 0 if it goes clockwise. Its centre is given from its start.
+    /// One that ends where it starts is a full circle.
+    fn angle(&self, from: [f64; 2], centre: [f64; 2], to: [f64; 2], clockwise: bool) -> f64 {
+        match (from == to, clockwise) {
+            (true, true) => -TAU,
+            (true, false) => TAU,
+            _ => gcode::angle(from, centre, to, clockwise),
+        }
+    }
+
+    /// How many straight lines a G2 or G3 arc becomes. With 4.5 the fifth is half as long as the others.
     fn arc_pieces(&self, arc: &Arc) -> f64;
+
+    /// Where the `n`th of those lines ends, as the sine and cosine of the way round, given the angle of each.
+    fn turn(&self, piece: f64, n: usize) -> (f64, f64) {
+        (piece * n as f64).sin_cos()
+    }
+
+    /// The command in a comment, if this printer is to follow it.
+    fn hidden<'a>(&self, _comment: &'a str) -> Option<&'a str> {
+        None
+    }
 
     /// Set how the printer reads G-code before the file has said anything, and pass on warnings.
     fn begin(&self, _reader: &mut Reader) {}
@@ -149,25 +173,52 @@ pub fn open(path: &Path) -> Result<Box<dyn Printer>, String> {
 
 /// Read settings or G-code. Slicer comments aren't always valid UTF-8.
 pub fn load(path: &Path) -> Result<String, String> {
-    let about = |e: String| format!("{}: {e}", path.display());
-    let mut bytes = fs::read(path).map_err(|e| about(e.to_string()))?;
-    if bytes.starts_with(bgcode::MAGIC) {
-        bytes = bgcode::decode(&bytes).map_err(about)?;
+    let mut prints = prints(path)?;
+    match prints.len() {
+        1 => Ok(prints.remove(0).1),
+        _ => Err(format!("{} holds several plates", path.display())),
     }
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// The name and G-code of each print in a file. Only a .gcode.3mf file can hold more than one.
+fn prints(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let name = path.display().to_string();
+    let about = |e: String| format!("{name}: {e}");
+    let text = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    };
+    let bytes = fs::read(path).map_err(|e| about(e.to_string()))?;
+    if bytes.starts_with(bgcode::MAGIC) {
+        let gcode = bgcode::decode(&bytes).map_err(about)?;
+        return Ok(vec![(name, text(gcode))]);
+    }
+    if !bytes.starts_with(zip::MAGIC) {
+        return Ok(vec![(name, text(bytes))]);
+    }
+    let plates = zip::plates(&bytes).map_err(about)?;
+    let only = plates.len() == 1;
+    let named = plates.into_iter().map(|(plate, gcode)| {
+        let name = match only {
+            true => name.clone(),
+            false => format!("{name}, plate {plate}"),
+        };
+        (name, text(gcode))
+    });
+    Ok(named.collect())
 }
 
 const HELP: &str = "\
 Shows which limit is costing a 3D print time, and how much raising it would save.
 
-Usage: print-time-estimator PRINTER FILE.gcode... [--raise PERCENT] [--json]
+Usage: print-time-estimator [PRINTER] FILE.gcode... [--raise PERCENT] [--json]
 
   PRINTER           your printer's settings:
-                      Klipper          printer.cfg
+                      Klipper          klippy.log or printer.cfg
                       Marlin           a text file with its replies to M115 and M503
                       RepRapFirmware   config.g
                       Prusa            the same as Marlin, or just its name, such as MK4S
+                      Bambu            not needed, because the G-code has them in it
   --raise PERCENT   how much to raise each limit by (default 25)
   --json            print JSON instead of text
 
@@ -201,26 +252,36 @@ pub fn run(
             _ => files.push(arg),
         }
     }
-    let [printer, files @ ..] = files.as_slice() else {
+    let [first, others @ ..] = files.as_slice() else {
         return Ok(HELP.into());
     };
-    if files.is_empty() {
-        return Err("give your printer's settings and at least one G-code file; try --help".into());
-    }
-    let printer = open(Path::new(printer))?;
+    // Bambu's files list the printer's settings, so those come without a printer.
+    let own = prints(Path::new(first)).is_ok_and(|p| bambu::recognise(&p[0].1));
+    let (printer, files) = match own {
+        true => (None, &files[..]),
+        false if others.is_empty() => {
+            return Err(
+                "give your printer's settings and at least one G-code file; try --help".into(),
+            )
+        }
+        false => (Some(open(Path::new(first))?), others),
+    };
     let (mut text, mut json) = (Vec::new(), Vec::new());
     for file in files {
-        let source = load(Path::new(file))?;
-        let report = printer
-            .report(&source, percent)
-            .map_err(|e| format!("{file}, {e}"))?;
-        if report.now.moves == 0 {
-            return Err(format!("{file} has no moves in it"));
-        }
-        if as_json {
-            json.push(report.json(file));
-        } else {
-            text.push(report.text(file));
+        for (name, gcode) in prints(Path::new(file))? {
+            let report = match &printer {
+                Some(printer) => printer.report(&gcode, percent),
+                None => bambu::Bambu::read(&gcode).and_then(|p| p.report(&gcode, percent)),
+            };
+            let report = report.map_err(|e| format!("{name}, {e}"))?;
+            if report.now.moves == 0 {
+                return Err(format!("{name} has no moves in it"));
+            }
+            if as_json {
+                json.push(report.json(&name));
+            } else {
+                text.push(report.text(&name));
+            }
         }
     }
     if as_json {

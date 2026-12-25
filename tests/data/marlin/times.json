@@ -1,251 +1,520 @@
 {
  "2.0.9.7-jd": {
-  "seconds": 70.60563664,
-  "moves": 639,
+  "seconds": 82.389372,
+  "moves": 897,
   "savings": {
-   "Print speed": 11.147178240000002,
-   "Travel speed": 1.18292864,
-   "Acceleration": 0.6216982400000006,
-   "Corner speed": 0.19941919999999413,
+   "Print speed": 10.684164999999993,
+   "Travel speed": 3.3178174999999896,
+   "Acceleration": 0.7885589999999922,
+   "Corner speed": 0.23466599999999005,
    "Top speed": 0.0,
-   "Z moves": 0.06392540000000224,
-   "Retraction": 0.24631071999999676,
-   "Look-ahead": -0.01163540000000296
+   "Z moves": 0.20663899999999558,
+   "Retraction": 0.33802849999999296,
+   "Look-ahead": -0.015081500000007964
   }
  },
  "2.0.9.7-jerk": {
-  "seconds": 70.612725,
-  "moves": 639,
+  "seconds": 83.388076,
+  "moves": 897,
   "savings": {
-   "Print speed": 11.122192159999997,
-   "Travel speed": 1.1835869199999962,
-   "Acceleration": 0.465531679999998,
-   "Corner speed": 0.3975007599999998,
+   "Print speed": 10.615631499999992,
+   "Travel speed": 3.3186259999999947,
+   "Acceleration": 0.7067729999999983,
+   "Corner speed": 0.5298489999999987,
    "Top speed": 0.0,
-   "Z moves": 0.07964371999999287,
-   "Retraction": 0.24131267999999295,
-   "Extruder corner speed": 0.0020953599999984363
+   "Z moves": 0.2717930000000024,
+   "Retraction": 0.3350004999999925,
+   "Extruder corner speed": 0.004454999999992992
   }
  },
  "2.0.9.7-jdla": {
-  "seconds": 70.16063688,
-  "moves": 637
+  "seconds": 82.3723935,
+  "moves": 893
  },
  "2.0.9.7-jerkla": {
-  "seconds": 70.18201336,
-  "moves": 637
+  "seconds": 85.574274,
+  "moves": 893
  },
  "2.0.9.7-corexy": {
-  "seconds": 70.5168062,
-  "moves": 637
+  "seconds": 81.757078,
+  "moves": 897
  },
  "2.0.9.7-corexyjerk": {
-  "seconds": 70.88266624,
-  "moves": 637
+  "seconds": 83.362691,
+  "moves": 897
  },
  "2.0.9.7-buf32": {
-  "seconds": 70.61727204,
-  "moves": 639
+  "seconds": 82.4044535,
+  "moves": 897
  },
  "2.0.9.7-scurve": {
-  "seconds": 69.98181324,
-  "moves": 637
+  "seconds": 81.2134165,
+  "moves": 893
  },
  "2.1.2.10-jd": {
-  "seconds": 70.32068792,
-  "moves": 639,
+  "seconds": 81.978452,
+  "moves": 897,
   "savings": {
-   "Print speed": 11.171904559999994,
-   "Travel speed": 1.1852308400000027,
-   "Acceleration": 0.5828247199999907,
-   "Corner speed": 0.16463480000000175,
+   "Print speed": 10.70005350000001,
+   "Travel speed": 3.320255000000003,
+   "Acceleration": 0.7384310000000056,
+   "Corner speed": 0.18542100000000517,
    "Top speed": 0.0,
-   "Z moves": 0.05962291999999536,
-   "Retraction": 0.2458045999999996,
-   "Look-ahead": -0.01200108000000455
+   "Z moves": 0.1939985000000064,
+   "Retraction": 0.33810350000000255,
+   "Look-ahead": -0.015171499999993898
   }
  },
  "2.1.2.10-jerk": {
-  "seconds": 70.35994348,
-  "moves": 639,
+  "seconds": 82.8632865,
+  "moves": 897,
   "savings": {
-   "Print speed": 11.1499758,
-   "Travel speed": 1.1851580000000013,
-   "Acceleration": 0.45891860000000406,
-   "Corner speed": 0.351346079999999,
+   "Print speed": 10.637569999999997,
+   "Travel speed": 3.319676000000001,
+   "Acceleration": 0.6990234999999956,
+   "Corner speed": 0.43149049999999534,
    "Top speed": 0.0,
-   "Z moves": 0.07092108000000508,
-   "Retraction": 0.24246967999999924,
-   "Extruder corner speed": 0.0015696399999995947
+   "Z moves": 0.24340050000000701,
+   "Retraction": 0.3353259999999949,
+   "Extruder corner speed": 0.0032099999999957163
   }
  },
  "2.1.2.10-jdla": {
-  "seconds": 69.86557888,
-  "moves": 637
+  "seconds": 82.0731775,
+  "moves": 893
  },
  "2.1.2.10-jerkla": {
-  "seconds": 69.9263052,
-  "moves": 637
+  "seconds": 85.197653,
+  "moves": 893
  },
  "2.1.2.10-corexy": {
-  "seconds": 70.24218824,
-  "moves": 637
+  "seconds": 81.3673255,
+  "moves": 897
  },
  "2.1.2.10-corexyjerk": {
-  "seconds": 70.60939288,
-  "moves": 637
+  "seconds": 82.822792,
+  "moves": 897
  },
  "2.1.2.10-buf32": {
-  "seconds": 70.332689,
-  "moves": 639
+  "seconds": 81.9936235,
+  "moves": 897
  },
  "2.1.2.10-scurve": {
-  "seconds": 69.72403076,
-  "moves": 637
+  "seconds": 80.843388,
+  "moves": 893
  },
  "2.1.3-jd": {
-  "seconds": 70.65989832,
-  "moves": 639,
+  "seconds": 82.3354395,
+  "moves": 897,
   "savings": {
-   "Print speed": 11.119391879999995,
-   "Travel speed": 1.184072839999999,
-   "Acceleration": 0.6292859200000009,
-   "Corner speed": 0.19550267999998994,
+   "Print speed": 10.64419550000001,
+   "Travel speed": 3.312951500000011,
+   "Acceleration": 0.7762865000000119,
+   "Corner speed": 0.21284050000001287,
    "Top speed": 0.0,
-   "Z moves": 0.05790360000000305,
-   "Retraction": 0.24515859999999634,
-   "Look-ahead": -0.011581759999998553
+   "Z moves": 0.18999900000000025,
+   "Retraction": 0.3394605000000013,
+   "Look-ahead": -0.015000499999999306
   }
  },
  "2.1.3-jerk": {
-  "seconds": 70.89163708,
-  "moves": 639,
+  "seconds": 83.763397,
+  "moves": 897,
   "savings": {
-   "Print speed": 11.095677239999993,
-   "Travel speed": 1.1823646399999888,
-   "Acceleration": 0.5024168399999951,
-   "Corner speed": 0.4328091599999908,
+   "Print speed": 10.565789499999994,
+   "Travel speed": 3.3092649999999963,
+   "Acceleration": 0.7302099999999996,
+   "Corner speed": 0.5102279999999979,
    "Top speed": 0.0,
-   "Z moves": 0.0614631999999915,
-   "Retraction": 0.2492030399999976,
-   "Extruder corner speed": 0.0068150799999955325
+   "Z moves": 0.22939449999999795,
+   "Retraction": 0.3439109999999914,
+   "Extruder corner speed": 0.00553899999999885
   }
  },
  "2.1.3-jdla": {
-  "seconds": 70.19589768,
-  "moves": 637
+  "seconds": 82.5401915,
+  "moves": 893
  },
  "2.1.3-jerkla": {
-  "seconds": 70.42923072,
-  "moves": 637
+  "seconds": 86.2534,
+  "moves": 893
  },
  "2.1.3-corexy": {
-  "seconds": 70.59787864,
-  "moves": 637
+  "seconds": 81.7457115,
+  "moves": 897
  },
  "2.1.3-corexyjerk": {
-  "seconds": 71.64185548,
-  "moves": 637
+  "seconds": 84.090258,
+  "moves": 897
  },
  "2.1.3-buf32": {
-  "seconds": 70.67148008,
-  "moves": 639
+  "seconds": 82.35044,
+  "moves": 897
  },
  "2.1.3-scurve": {
-  "seconds": 70.09822152,
-  "moves": 637
+  "seconds": 81.246965,
+  "moves": 893
  },
  "2.0.9.7-corexz": {
-  "seconds": 69.841925,
-  "moves": 637,
+  "seconds": 80.7052175,
+  "moves": 893,
   "savings": {
-   "Print speed": 11.146466080000003,
-   "Travel speed": 1.1817077200000057,
-   "Acceleration": 0.6223133200000035,
-   "Corner speed": 0.175559480000004,
+   "Print speed": 10.692789500000003,
+   "Travel speed": 3.3228605000000044,
+   "Acceleration": 0.7866500000000087,
+   "Corner speed": 0.17736550000000761,
    "Top speed": 0.0,
-   "Z moves": 0.05414068000000327,
-   "Retraction": 0.1455490000000026
+   "Z moves": 0.18267500000000325,
+   "Retraction": 0.14034999999999798
   }
  },
  "2.0.9.7-markforged": {
-  "seconds": 70.52695364,
-  "moves": 636
+  "seconds": 82.8447185,
+  "moves": 882
  },
  "2.0.9.7-delta": {
-  "seconds": 51.1102274,
-  "moves": 9521,
+  "seconds": 65.4269385,
+  "moves": 11435,
   "savings": {
-   "Print speed": 4.0145817200000025,
-   "Travel speed": 1.188006999999999,
-   "Acceleration": 0.28538583999999645,
-   "Corner speed": 0.4663228399999966,
+   "Print speed": 4.465312500000003,
+   "Travel speed": 3.2628725000000074,
+   "Acceleration": 0.11712599999999895,
+   "Corner speed": 1.0340024999999997,
    "Top speed": 0.0,
-   "Z moves": 0.052693640000001096,
-   "Retraction": 0.14528636000000006,
-   "Extruder corner speed": 0.011386960000002944
+   "Z moves": 0.17348100000000954,
+   "Retraction": 0.13805750000000216,
+   "Extruder corner speed": 0.8082140000000066
   }
  },
  "2.1.2.10-corexz": {
-  "seconds": 69.58748604,
-  "moves": 637,
+  "seconds": 80.370887,
+  "moves": 893,
   "savings": {
-   "Print speed": 11.1720368,
-   "Travel speed": 1.1839964800000047,
-   "Acceleration": 0.5822143599999947,
-   "Corner speed": 0.14461531999999977,
+   "Print speed": 10.708099500000003,
+   "Travel speed": 3.3264284999999916,
+   "Acceleration": 0.7365704999999991,
+   "Corner speed": 0.14131150000000048,
    "Top speed": 0.0,
-   "Z moves": 0.05438340000000608,
-   "Retraction": 0.145552440000003
+   "Z moves": 0.179301499999994,
+   "Retraction": 0.14040299999999206
   }
  },
  "2.1.2.10-markforged": {
-  "seconds": 70.26056148,
-  "moves": 636
+  "seconds": 82.2985805,
+  "moves": 882
  },
  "2.1.2.10-delta": {
-  "seconds": 50.84376144,
-  "moves": 9502,
+  "seconds": 65.16743,
+  "moves": 11434,
   "savings": {
-   "Print speed": 3.952466120000004,
-   "Travel speed": 1.183919000000003,
-   "Acceleration": 0.2879318000000026,
-   "Corner speed": 0.38070820000000083,
+   "Print speed": 4.469869499999994,
+   "Travel speed": 3.2691429999999926,
+   "Acceleration": 0.11856600000000128,
+   "Corner speed": 0.9482464999999962,
    "Top speed": 0.0,
-   "Z moves": 0.053684040000000266,
-   "Retraction": 0.14540488000000096,
-   "Extruder corner speed": 0.011150999999998135
+   "Z moves": 0.1744149999999962,
+   "Retraction": 0.1379594999999938,
+   "Extruder corner speed": 0.8091609999999889
   }
  },
  "2.1.3-corexz": {
-  "seconds": 69.94862848,
-  "moves": 637,
+  "seconds": 80.744308,
+  "moves": 893,
   "savings": {
-   "Print speed": 11.13354708,
-   "Travel speed": 1.1825601599999942,
-   "Acceleration": 0.6300693599999931,
-   "Corner speed": 0.1887767199999928,
+   "Print speed": 10.655094500000004,
+   "Travel speed": 3.3202665000000025,
+   "Acceleration": 0.7702870000000104,
+   "Corner speed": 0.16968099999999708,
    "Top speed": 0.0,
-   "Z moves": 0.054227400000002035,
-   "Retraction": 0.14521919999999966
+   "Z moves": 0.18200800000001038,
+   "Retraction": 0.14072500000000332
   }
  },
  "2.1.3-markforged": {
-  "seconds": 70.923675,
-  "moves": 636
+  "seconds": 83.2634575,
+  "moves": 882
  },
  "2.1.3-delta": {
-  "seconds": 51.3813624,
-  "moves": 9654,
+  "seconds": 66.182746,
+  "moves": 11611,
   "savings": {
-   "Print speed": 3.984932839999999,
-   "Travel speed": 1.1778707599999976,
-   "Acceleration": 0.35305876000000325,
-   "Corner speed": 0.548254159999999,
+   "Print speed": 4.388040999999994,
+   "Travel speed": 3.2795664999999943,
+   "Acceleration": 0.14382999999999413,
+   "Corner speed": 0.985864499999991,
    "Top speed": 0.0,
-   "Z moves": 0.013171999999997297,
-   "Retraction": 0.1438607999999988,
-   "Extruder corner speed": 0.015558359999999993
+   "Z moves": 0.006022500000000264,
+   "Retraction": 0.13278999999999996,
+   "Extruder corner speed": 0.9961344999999966
   }
+ },
+ "2.0.0-jd": {
+  "seconds": 83.4143085,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.65248050000001,
+   "Travel speed": 3.3181280000000015,
+   "Acceleration": 0.857774500000005,
+   "Corner speed": 0.24696699999999794,
+   "Top speed": 0.0,
+   "Z moves": 0.1857065000000091,
+   "Retraction": 0.33799050000000364
+  }
+ },
+ "2.0.0-jerk": {
+  "seconds": 83.5278945,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.642644000000004,
+   "Travel speed": 3.387060500000004,
+   "Acceleration": 0.6951494999999994,
+   "Corner speed": 0.5308270000000022,
+   "Top speed": 0.0,
+   "Z moves": 0.20721249999999714,
+   "Retraction": 0.33512849999999617,
+   "Extruder corner speed": 0.004455000000007203
+  }
+ },
+ "2.0.0-jdla": {
+  "seconds": 83.498794,
+  "moves": 724
+ },
+ "2.0.0-maker": {
+  "seconds": 83.167218,
+  "moves": 743
+ },
+ "2.0.5.3-jd": {
+  "seconds": 83.3627155,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.652436499999993,
+   "Travel speed": 3.3216364999999968,
+   "Acceleration": 0.8547049999999956,
+   "Corner speed": 0.2468759999999861,
+   "Top speed": 0.0,
+   "Z moves": 0.18604849999999828,
+   "Retraction": 0.3379534999999976
+  }
+ },
+ "2.0.5.3-jerk": {
+  "seconds": 83.522576,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.637236000000001,
+   "Travel speed": 3.383608499999994,
+   "Acceleration": 0.6956545000000034,
+   "Corner speed": 0.5304205000000053,
+   "Top speed": 0.0,
+   "Z moves": 0.20878949999999463,
+   "Retraction": 0.33512849999999617,
+   "Extruder corner speed": 0.004455000000007203
+  }
+ },
+ "2.0.5.3-jdla": {
+  "seconds": 83.444306,
+  "moves": 724
+ },
+ "2.0.5.3-maker": {
+  "seconds": 83.150442,
+  "moves": 743
+ },
+ "2.0.6-jd": {
+  "seconds": 82.2065045,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.682333499999999,
+   "Travel speed": 3.317855499999993,
+   "Acceleration": 0.7633174999999994,
+   "Corner speed": 0.24008099999998933,
+   "Top speed": 0.0,
+   "Z moves": 0.1975774999999942,
+   "Retraction": 0.3381364999999903
+  }
+ },
+ "2.0.6-jerk": {
+  "seconds": 83.026668,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.608959999999996,
+   "Travel speed": 3.312179499999999,
+   "Acceleration": 0.696392000000003,
+   "Corner speed": 0.5364560000000012,
+   "Top speed": 0.0,
+   "Z moves": 0.21402600000000405,
+   "Retraction": 0.33509449999999674,
+   "Extruder corner speed": 0.004455000000007203
+  }
+ },
+ "2.0.6-jdla": {
+  "seconds": 85.369526,
+  "moves": 724
+ },
+ "2.0.6-maker": {
+  "seconds": 82.3216655,
+  "moves": 743
+ },
+ "2.0.7.2-jd": {
+  "seconds": 82.2065045,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.682333499999999,
+   "Travel speed": 3.317855499999993,
+   "Acceleration": 0.7633174999999994,
+   "Corner speed": 0.24008099999998933,
+   "Top speed": 0.0,
+   "Z moves": 0.1975774999999942,
+   "Retraction": 0.3381364999999903
+  }
+ },
+ "2.0.7.2-jerk": {
+  "seconds": 83.026668,
+  "moves": 728,
+  "savings": {
+   "Print speed": 10.608959999999996,
+   "Travel speed": 3.312179499999999,
+   "Acceleration": 0.696392000000003,
+   "Corner speed": 0.5364560000000012,
+   "Top speed": 0.0,
+   "Z moves": 0.21402600000000405,
+   "Retraction": 0.33509449999999674,
+   "Extruder corner speed": 0.004455000000007203
+  }
+ },
+ "2.0.7.2-jdla": {
+  "seconds": 85.369526,
+  "moves": 724
+ },
+ "2.0.7.2-maker": {
+  "seconds": 82.3216655,
+  "moves": 743
+ },
+ "2.0.8.2-jd": {
+  "seconds": 82.199559,
+  "moves": 740,
+  "savings": {
+   "Print speed": 10.684446499999993,
+   "Travel speed": 3.322589999999991,
+   "Acceleration": 0.7660314999999969,
+   "Corner speed": 0.23478799999999467,
+   "Top speed": 0.0,
+   "Z moves": 0.18526049999999827,
+   "Retraction": 0.3380379999999974
+  }
+ },
+ "2.0.8.2-jerk": {
+  "seconds": 83.257301,
+  "moves": 740,
+  "savings": {
+   "Print speed": 10.608565499999997,
+   "Travel speed": 3.3084559999999925,
+   "Acceleration": 0.7042545000000047,
+   "Corner speed": 0.569981999999996,
+   "Top speed": 0.0,
+   "Z moves": 0.22497950000000344,
+   "Retraction": 0.3348464999999976,
+   "Extruder corner speed": 0.004454999999992992
+  }
+ },
+ "2.0.8.2-jdla": {
+  "seconds": 85.3532495,
+  "moves": 736
+ },
+ "2.0.8.2-maker": {
+  "seconds": 82.412598,
+  "moves": 755
+ },
+ "2.0.9.3-jd": {
+  "seconds": 82.3718,
+  "moves": 897,
+  "savings": {
+   "Print speed": 10.680660999999986,
+   "Travel speed": 3.31764849999999,
+   "Acceleration": 0.7786734999999965,
+   "Corner speed": 0.23462949999999694,
+   "Top speed": 0.0,
+   "Z moves": 0.20438149999999666,
+   "Retraction": 0.33802849999999296
+  }
+ },
+ "2.0.9.3-jerk": {
+  "seconds": 83.446416,
+  "moves": 897,
+  "savings": {
+   "Print speed": 10.614968500000003,
+   "Travel speed": 3.3357565000000022,
+   "Acceleration": 0.7130345000000062,
+   "Corner speed": 0.528877499999993,
+   "Top speed": 0.0,
+   "Z moves": 0.2835089999999951,
+   "Retraction": 0.3350004999999925,
+   "Extruder corner speed": 0.004454999999992992
+  }
+ },
+ "2.0.9.3-jdla": {
+  "seconds": 85.537394,
+  "moves": 893
+ },
+ "2.0.9.3-maker": {
+  "seconds": 82.5939185,
+  "moves": 913
+ },
+ "2.0.9.7-maker": {
+  "seconds": 82.5213825,
+  "moves": 912
+ },
+ "2.0.9.7-smooth": {
+  "seconds": 82.4939875,
+  "moves": 893
+ },
+ "2.1.1-jd": {
+  "seconds": 81.978452,
+  "moves": 897,
+  "savings": {
+   "Print speed": 10.70005350000001,
+   "Travel speed": 3.320255000000003,
+   "Acceleration": 0.7384310000000056,
+   "Corner speed": 0.18542100000000517,
+   "Top speed": 0.0,
+   "Z moves": 0.1939985000000064,
+   "Retraction": 0.33810350000000255
+  }
+ },
+ "2.1.1-jerk": {
+  "seconds": 82.8632865,
+  "moves": 897,
+  "savings": {
+   "Print speed": 10.637569999999997,
+   "Travel speed": 3.319676000000001,
+   "Acceleration": 0.6990234999999956,
+   "Corner speed": 0.43149049999999534,
+   "Top speed": 0.0,
+   "Z moves": 0.24340050000000701,
+   "Retraction": 0.3353259999999949,
+   "Extruder corner speed": 0.0032099999999957163
+  }
+ },
+ "2.1.1-jdla": {
+  "seconds": 85.1054,
+  "moves": 893
+ },
+ "2.1.1-maker": {
+  "seconds": 82.427288,
+  "moves": 912
+ },
+ "2.1.2.10-maker": {
+  "seconds": 82.2139325,
+  "moves": 912
+ },
+ "2.1.2.10-smooth": {
+  "seconds": 82.5040465,
+  "moves": 893
+ },
+ "2.1.3-maker": {
+  "seconds": 82.8066535,
+  "moves": 912
+ },
+ "2.1.3-smooth": {
+  "seconds": 82.7179825,
+  "moves": 893
  }
 }

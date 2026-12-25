@@ -88,6 +88,20 @@ impl Move {
     }
 }
 
+/// How close to the centre a move gets.
+fn nearest(from: &[f64; 4], to: &[f64; 4]) -> f64 {
+    let (x, y) = (to[0] - from[0], to[1] - from[1]);
+    let length = (x * x + y * y).sqrt();
+    let along = -(x * from[0] + y * from[1]);
+    if along <= 0.0 {
+        (from[0] * from[0] + from[1] * from[1]).sqrt()
+    } else if along >= length * length {
+        (to[0] * to[0] + to[1] * to[1]).sqrt()
+    } else {
+        (y * from[0] - x * from[1]).abs() / length
+    }
+}
+
 pub struct Toolhead {
     kinematics: Kinematics,
     limits: Limits,
@@ -121,11 +135,41 @@ impl Toolhead {
             f64::INFINITY
         };
         match self.kinematics {
+            Kinematics::Free => {}
             Kinematics::Plain => m.limit(vz * z, az * z),
-            Kinematics::Delta { slow, very_slow } => {
+            Kinematics::K2 if d[0] == 0.0 && d[1] == 0.0 => {
+                let short = m.dist < 0.5;
+                m.limit(vz * z, if short { az.min(200.0) } else { az * z });
+            }
+            Kinematics::K2 => {
+                let z = match m.dist {
+                    short if short < 2.0 => (z * (0.25 + 0.125 * short * short)).max(1.0),
+                    _ => z,
+                };
                 m.limit(vz * z, az * z);
-                let edge =
-                    (to[0] * to[0] + to[1] * to[1]).max(from[0] * from[0] + from[1] * from[1]);
+            }
+            Kinematics::RotaryDelta => {
+                if d[2] != 0.0 {
+                    m.limit(vz, f64::INFINITY);
+                }
+            }
+            Kinematics::Polar => {
+                m.limit(vz * z, az * z);
+                let turning = m.max_cruise2.sqrt() / nearest(from, to);
+                if turning > l.turning && turning.is_finite() && (d[0] != 0.0 || d[1] != 0.0) {
+                    let r = l.turning / turning;
+                    m.limit(l.config_velocity * r, l.config_accel * r);
+                }
+            }
+            Kinematics::Delta { slow, very_slow } | Kinematics::Deltesian { slow, very_slow } => {
+                m.limit(vz * z, az * z);
+                let by_x = matches!(self.kinematics, Kinematics::Deltesian { .. });
+                let edge = |at: &[f64; 4]| match by_x {
+                    true if d[0] == 0.0 => 0.0,
+                    true => at[0] * at[0],
+                    false => at[0] * at[0] + at[1] * at[1],
+                };
+                let edge = edge(to).max(edge(from));
                 if edge > slow {
                     let r = if edge > very_slow { 0.25 } else { 0.5 };
                     m.limit(l.config_velocity * r, l.config_accel * r);

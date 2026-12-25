@@ -1,4 +1,4 @@
-//! Reads printer.cfg, or the config Moonraker reports.
+//! Reads printer.cfg, or the config in klippy.log or from Moonraker.
 
 use std::collections::HashMap;
 use std::fs;
@@ -6,11 +6,30 @@ use std::path::{Path, PathBuf};
 
 use crate::load;
 
-/// Every option by section, and the included files that weren't found.
+/// What comes before and after the config in klippy.log.
+const LOGGED: &str = "===== Config file =====";
+const LOGGED_END: &str = "\n=======================";
+
+/// Klipper's last release, and the commits since then.
+pub type Version = [u32; 4];
+
 #[derive(Default)]
 pub struct Settings {
+    /// Every option by section.
     values: HashMap<String, HashMap<String, String>>,
+    /// Included files that weren't found.
     pub missing: Vec<String>,
+    /// Only klippy.log has this.
+    pub version: Option<Version>,
+}
+
+/// Read a version such as 'v0.12.0-272-g13c75ea8'.
+fn version(text: &str) -> Option<Version> {
+    let text = text.trim_start_matches(['\'', '"', 'v']);
+    let mut numbers = text.split(['.', '-', '\'', '\n']).map(|n| n.parse().ok());
+    let release = [numbers.next()??, numbers.next()??, numbers.next()??];
+    let commits = numbers.next().flatten().unwrap_or(0);
+    Some([release[0], release[1], release[2], commits])
 }
 
 impl Settings {
@@ -24,6 +43,12 @@ impl Settings {
                     path.display()
                 )
             })?;
+        } else if let Some((before, config)) = text.rsplit_once(LOGGED) {
+            // Klipper writes this at every start, so the last one counts.
+            let git = before.rsplit_once("Git version: ");
+            s.version = git.and_then(|(_, text)| version(text));
+            let config = config.split(LOGGED_END).next().unwrap_or_default();
+            s.add_cfg(path, config, &mut Vec::new())?;
         } else {
             s.add_cfg(path, &text, &mut Vec::new())?;
         }
@@ -57,7 +82,7 @@ impl Settings {
             return Err(format!("{} includes itself", path.display()));
         }
         open.push(id);
-        let mut section = String::new();
+        let (mut section, mut key) = (String::new(), String::new());
         // Indent of the last option; deeper lines continue its value.
         let mut option_indent = usize::MAX;
         for line in text.lines() {
@@ -72,7 +97,15 @@ impl Settings {
             };
             let body = line.trim();
             let indent = line.len() - line.trim_start().len();
-            if body.is_empty() || indent > option_indent {
+            if body.is_empty() {
+                continue;
+            }
+            if indent > option_indent {
+                let options = self.values.get_mut(&section);
+                if let Some(value) = options.and_then(|o| o.get_mut(&key)) {
+                    value.push('\n');
+                    value.push_str(body);
+                }
                 continue;
             }
             option_indent = usize::MAX;
@@ -86,11 +119,9 @@ impl Settings {
                 }
             } else if let Some(i) = body.find([':', '=']) {
                 option_indent = indent;
-                let key = body[..i].trim_end().to_lowercase();
-                self.values
-                    .entry(section.clone())
-                    .or_default()
-                    .insert(key, body[i + 1..].trim().to_string());
+                key = body[..i].trim_end().to_lowercase();
+                let options = self.values.entry(section.clone()).or_default();
+                options.insert(key.clone(), body[i + 1..].trim().to_string());
             }
             // Klipper lets a section exist without options, as [gcode_arcs] often does.
             if !section.is_empty() {

@@ -36,7 +36,7 @@ def print_like_slicers(seed, size=400):
 
 
 # This one has every kind of command in it.
-PRINT = print_like_slicers(380, size=600)
+PRINT = print_like_slicers(1433, size=700)
 
 
 def between(text, start, end):
@@ -125,7 +125,9 @@ def lay_out(folder, source, settings):
 def build(folder, source, model):
     lay_out(folder, source, MODELS[model])
     sources = [path.name for path in folder.glob("*.cpp")]
-    return compiled(folder, ["g++", "-std=gnu++20", "-O2", "-w", "-fpermissive", "-I.", *sources])
+    # The board has no double precision.
+    flags = ["-std=gnu++20", "-O2", "-w", "-fpermissive", "-fsingle-precision-constant", "-I."]
+    return compiled(folder, ["g++", *flags, *sources])
 
 
 def random_limits(seed):

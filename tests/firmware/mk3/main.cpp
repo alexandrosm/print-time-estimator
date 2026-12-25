@@ -23,7 +23,7 @@ static void interrupt() {
   const bool moving = current_block || blocks_queued();
   if (moving && !current_block) ++moves;
   isr();
-  if (moving) ticks += OCR1A;
+  if (moving) ticks += OCR1A + 1;  // the timer counts from 0 up to this
 }
 void manage_inactivity(bool) { interrupt(); }
 void st_synchronize() { while (current_block || blocks_queued()) interrupt(); }

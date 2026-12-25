@@ -63,7 +63,11 @@ def random_print(seed, arcs=True, firmware_retraction=False, advance=None, size=
             add(f"G1 {push(-back * 0.6)} F{r.choice([1500, 2400, 3600])}")
         elif back:
             add(f"G1 {push(-back)} F{r.choice([1500, 2400, 3600])}")
-        if hop:
+        if hop and arcs and r.random() < 0.3:
+            # OrcaSlicer's spiral lift.
+            add("G17")
+            add(f"G{r.choice([2, 3])} Z{z + hop:.3f} I{r.uniform(-1.3, 1.3):.3f} J{r.uniform(0.1, 1.3):.3f} P1 F7200")
+        elif hop:
             add(f"G1 Z{z + hop:.3f} F{r.choice([600, 1200])}")
         for _ in range(r.randint(1, 3)):
             x, y = r.uniform(20, 180), r.uniform(20, 180)
@@ -77,7 +81,8 @@ def random_print(seed, arcs=True, firmware_retraction=False, advance=None, size=
 
     def arc(speed):
         nonlocal x, y
-        i, j, turn = r.uniform(-12, 12), r.uniform(-12, 12), r.uniform(0.2, 5) * r.choice([-1, 1])
+        size, turn = r.choice([2, 12]), r.uniform(0.2, 5) * r.choice([-1, 1])
+        i, j = r.uniform(-size, size), r.uniform(-size, size)
         radius, angle = math.hypot(i, j), math.atan2(-j, -i) + turn
         x, y = x + i + radius * math.cos(angle), y + j + radius * math.sin(angle)
         length = radius * abs(turn)
@@ -114,9 +119,9 @@ def random_print(seed, arcs=True, firmware_retraction=False, advance=None, size=
     return "\n".join(out) + "\n"
 
 
-def centred(gcode):
+def centred(gcode, shift=-100):
     """Move a print to around 0, 0, which is the middle of a delta's bed."""
-    move = lambda m: f"{m[1]}{float(m[2]) - 100:.3f}"
+    move = lambda m: f"{m[1]}{float(m[2]) + shift:.3f}"
     return re.sub(r"(?m)^G.*$", lambda line: re.sub(r"([XY])([-\d.]+)", move, line[0]), gcode)
 
 
@@ -197,21 +202,23 @@ def check(folder, results, write):
 
 
 def compare(tool, name, jobs):
-    """Plan random files with the tool too. Each job is a settings file, a G-code file, and the firmware's answer."""
+    """Plan random files with the tool too. Each job is a settings file, a G-code file, and the firmware's answer. Bambu
+    Studio needs no settings, and doesn't count moves."""
 
     def one(job):
         settings, gcode, (seconds, moves) = job
-        out = subprocess.run([tool, settings, gcode, "--json"], capture_output=True, text=True)
+        files = [file for file in (settings, gcode) if file]
+        out = subprocess.run([tool, *files, "--json"], capture_output=True, text=True)
         if out.returncode:
             sys.exit(f"{gcode}: {out.stderr}")
         ours = json.loads(out.stdout)[0]
-        return 100 * (ours["seconds"] / seconds - 1), ours["moves"] != moves, gcode.name
+        return 100 * (ours["seconds"] / seconds - 1), moves not in (None, ours["moves"]), gcode.name
 
     with ThreadPoolExecutor() as pool:
         rows = list(pool.map(one, jobs))
-    median, (worst, _, where) = statistics.median(r[0] for r in rows), max(rows, key=lambda r: abs(r[0]))
+    typical, (worst, _, where) = statistics.median(abs(r[0]) for r in rows), max(rows, key=lambda r: abs(r[0]))
     moves = sum(r[1] for r in rows)
-    print(f"{name:20} median {median:+.3f}%  worst {worst:+.3f}% in {where}  wrong number of moves in {moves}")
+    print(f"{name:20} typically {typical:.4f}%, at most {worst:+.3f}% in {where}, wrong number of moves in {moves}")
 
 
 def try_printers(options, data, models, build, gcode, changes, random_file):

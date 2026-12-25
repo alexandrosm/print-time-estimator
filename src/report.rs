@@ -6,7 +6,7 @@ use std::thread;
 use serde_json::json;
 
 use crate::gcode::{Op, Source};
-use crate::plan::{Plan, Tally, PAUSES, RETRACTION};
+use crate::plan::{Plan, Tally, RETRACTION};
 use crate::{Firmware, Planner, Raise};
 
 /// Savings below this many seconds aren't worth a line.
@@ -70,16 +70,14 @@ impl<'a, F: Firmware> Run<'a, F> {
             match op {
                 Op::Move(to) => self.planner.go(to, &mut self.plan),
                 Op::Feature(group) => {
+                    self.plan.make_room(*group);
                     self.plan.feature = *group;
-                    if *group >= self.plan.groups.len() {
-                        self.plan.groups.resize(group + 1, Tally::default());
-                    }
                 }
                 Op::Limits(i) => self.set_limits(&limits[*i]),
                 Op::Stop => self.planner.stop(&mut self.plan),
-                Op::Pause(seconds) => {
+                Op::Pause(group, seconds) => {
                     self.planner.stop(&mut self.plan);
-                    self.plan.pause(*seconds);
+                    self.plan.pause(*group, *seconds);
                 }
             }
         }
@@ -190,7 +188,7 @@ impl Report {
                 clock(g.time),
                 100.0 * g.time / total
             );
-            if i != RETRACTION && i != PAUSES {
+            if i != RETRACTION && g.dist > 0.0 {
                 let reached = 100.0 * g.at_speed / g.time;
                 let _ = write!(
                     out,

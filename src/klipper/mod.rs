@@ -6,16 +6,40 @@
 mod settings;
 mod toolhead;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::f64::consts::{PI, SQRT_2};
 use std::path::Path;
 
-use crate::gcode::{above_zero, Arc, Command, Params, Reader, Retraction, State, E, X, Y, Z};
+use crate::gcode::{
+    above_zero, parse, rough_turn, Arc, Command, Params, Reader, Retraction, State, E, X, Y, Z,
+};
 use crate::plan::Kind;
 use crate::{Firmware, Raise};
 
 pub use settings::Settings;
+use settings::Version;
 pub use toolhead::Toolhead;
+
+/// Since this version max_accel_to_decel only stands for a minimum_cruise_ratio, instead of an acceleration that stays
+/// the same when others change.
+const CRUISE_RATIO: Version = [0, 12, 0, 119];
+/// Since this one the printer doesn't stop for a new pressure advance, unless its smoothing time changes too.
+const STEADY_ADVANCE: Version = [0, 12, 0, 262];
+/// And since this one max_accel_to_decel is gone.
+const NO_ACCEL_TO_DECEL: Version = [0, 13, 0, 192];
+
+/// Kinematics that only limit how fast Z goes.
+const PLAIN: [&str; 6] = [
+    "cartesian",
+    "corexy",
+    "corexz",
+    "hybrid_corexy",
+    "hybrid_corexz",
+    "generic_cartesian",
+];
+
+/// Macros can call others, but Klipper doesn't let them go around in circles.
+const NESTED_MACROS: usize = 8;
 
 /// Commands that take no time of their own.
 const QUIET: [&str; 19] = [
@@ -49,11 +73,13 @@ pub struct Limits {
     pub config_accel: f64,
     pub corner: f64,
     pub cruise_ratio: f64,
-    /// Used instead of `cruise_ratio` by firmware from before August 2025.
+    /// Used instead of `cruise_ratio` by firmware from before March 2024.
     pub accel_to_decel: Option<f64>,
     pub axis_velocity: [f64; 3],
     pub axis_accel: [f64; 3],
     pub scale_xy: bool,
+    /// `max_angular_velocity`, how fast the bed of a polar printer may turn. Infinite if that isn't set.
+    pub turning: f64,
     pub extruder_velocity: f64,
     pub extruder_accel: f64,
     pub extruder_corner: f64,
@@ -101,6 +127,14 @@ impl Limits {
 pub enum Kinematics {
     /// Cartesian and core machines, where only Z has limits of its own.
     Plain,
+    /// The same on Creality's K2 since early 2026, which holds Z back in short moves.
+    K2,
+    /// Winches, which have none for any axis.
+    Free,
+    /// Only limits the speed of moves that go up or down.
+    RotaryDelta,
+    /// Slows down near the centre, where the bed has to turn faster.
+    Polar,
     /// Kalico's limited_cartesian and limited_corexz.
     PerAxis,
     /// Kalico's limited_corexy.
@@ -108,6 +142,21 @@ pub enum Kinematics {
     /// Slows down past two distances from the centre (squared), where the towers must move much faster than
     /// the nozzle.
     Delta { slow: f64, very_slow: f64 },
+    /// The same, but only going by X.
+    Deltesian { slow: f64, very_slow: f64 },
+}
+
+/// How G2 and G3 arcs are cut into lines.
+#[derive(Clone, Copy)]
+enum Arcs {
+    /// Into lines of this length.
+    Length(f64),
+    /// The way Creality's K2 has done it since early 2026: `accuracy` is how far a line may be from the arc.
+    Accuracy {
+        accuracy: f64,
+        shortest: f64,
+        longest: f64,
+    },
 }
 
 #[derive(Clone)]
@@ -122,11 +171,14 @@ pub struct Klipper {
     z_corner: [f64; 2],
     /// Pressure advance and its smoothing time. Changing the smoothing makes the firmware stop.
     pressure_advance: (f64, f64),
-    /// Length of the lines that G2 and G3 arcs are cut into. `None` without `[gcode_arcs]`.
-    arc_segment: Option<f64>,
+    /// Whether it hasn't moved since it stopped for that.
+    waited: bool,
+    /// `None` without `[gcode_arcs]`.
+    arcs: Option<Arcs>,
+    version: Version,
     retraction: Option<Retraction>,
-    /// Names of the `[gcode_macro]` sections, in capitals.
-    macros: HashSet<String>,
+    /// The `[gcode_macro]` sections by name, in capitals, and those of their lines that set limits or call others.
+    macros: HashMap<String, Vec<String>>,
     warnings: Vec<String>,
     /// What M82 and M83 said. After G91, E is relative either way.
     absolute_e: bool,
@@ -166,11 +218,46 @@ impl Klipper {
         let accel = s.required("printer", "max_accel")?;
         let printer = |key: &str, default: f64| s.number("printer", key, default);
 
+        // Since early 2026 Creality's K2 comes with this resolution, because it means something else there. The same
+        // update changed how it plans Z.
+        let new_k2 = kind == "corexy" && s.number("gcode_arcs", "resolution", 1.0)? < 0.05;
+        // The K2 is based on Klipper from 2022, and so are others that still have max_accel_to_decel.
+        let to_decel = s.optional("printer", "max_accel_to_decel")?;
+        let old = to_decel.is_some() || new_k2 || s.has("motor_control");
+        let version = s.version.unwrap_or([if old { 0 } else { u32::MAX }; 4]);
+
         let kinematics = match kind {
-            "cartesian" | "corexy" | "corexz" | "hybrid_corexy" | "hybrid_corexz"
-            | "generic_cartesian" => Kinematics::Plain,
+            "corexy" if new_k2 => Kinematics::K2,
+            kind if PLAIN.contains(&kind) => Kinematics::Plain,
             "limited_cartesian" | "limited_corexz" => Kinematics::PerAxis,
             "limited_corexy" => Kinematics::PerMotor,
+            "winch" => Kinematics::Free,
+            "rotary_delta" => Kinematics::RotaryDelta,
+            "polar" => Kinematics::Polar,
+            "deltesian" => {
+                let left = |key: &str| s.required("stepper_left", key);
+                let left = [left("arm_length")?, left("arm_x_length")?];
+                let right = |key: &str, default: f64| s.number("stepper_right", key, default);
+                let right = [
+                    right("arm_length", left[0])?,
+                    right("arm_x_length", left[1])?,
+                ];
+                let ratio = printer("slow_ratio", 3.0)?;
+                // Distance from the centre where an arm moves its carriage this many times as fast as the nozzle.
+                let edge = |ratio2: f64| {
+                    let edge = [left, right]
+                        .map(|[arm, x]| (ratio2 * (arm * arm) / (ratio2 + 1.0)).sqrt() - x);
+                    if ratio == 0.0 {
+                        f64::INFINITY
+                    } else {
+                        edge[0].min(edge[1]).powi(2)
+                    }
+                };
+                Kinematics::Deltesian {
+                    slow: edge(ratio * ratio),
+                    very_slow: edge(2.0 * (ratio * ratio)),
+                }
+            }
             "delta" => {
                 let radius = s.required("printer", "delta_radius")?;
                 let first = s.required("stepper_a", "arm_length")?;
@@ -190,6 +277,8 @@ impl Klipper {
                     very_slow: edge(6.0),
                 }
             }
+            // Some people have made their own, such as extended_corexy for two heads.
+            other if PLAIN.iter().any(|known| other.ends_with(known)) => Kinematics::Plain,
             other => return Err(format!("{other} printers aren't supported")),
         };
         let axis_default = if kind == "limited_cartesian" {
@@ -198,8 +287,13 @@ impl Klipper {
             velocity
         };
         let filament_diameter = s.required("extruder", "filament_diameter")?;
+        // The K2 saves the nozzle that was chosen on its screen as an option of its own.
+        let nozzle = match s.number("extruder", "user_nozzle_diameter", 0.0)? {
+            chosen if chosen >= 0.1 => chosen,
+            _ => s.required("extruder", "nozzle_diameter")?,
+        };
         // Klipper derives missing extruder-only limits from the widest line it expects to print.
-        let widest = 4.0 * s.required("extruder", "nozzle_diameter")?.powi(2);
+        let widest = 4.0 * nozzle.powi(2);
         let ratio = widest / (PI * (filament_diameter * 0.5).powi(2));
         let missing =
             |section: &str, keys: [&str; 2]| keys.map(|key| s.get(section, key).is_none());
@@ -212,14 +306,25 @@ impl Klipper {
             printer("z_junction_dv", f64::INFINITY)?,
             printer("z_junction_min_dz", 0.1)?,
         ];
+        // The K2 has its own name for this one.
+        let ratio_set = match s.optional("printer", "min_cruise_ratio")? {
+            Some(ratio) => Some(ratio),
+            None => s.optional("printer", "minimum_cruise_ratio")?,
+        };
+        let (cruise_ratio, accel_to_decel) = match (ratio_set, to_decel) {
+            (Some(ratio), _) => (ratio, None),
+            (None, a) if version < CRUISE_RATIO => (0.5, Some(a.unwrap_or(0.5 * accel))),
+            (None, Some(a)) => (1.0 - (a / accel).min(1.0), None),
+            (None, None) => (0.5, None),
+        };
         let limits = Limits {
             velocity,
             accel,
             config_velocity: velocity,
             config_accel: accel,
             corner: printer("square_corner_velocity", 5.0)?,
-            cruise_ratio: printer("minimum_cruise_ratio", 0.5)?,
-            accel_to_decel: s.optional("printer", "max_accel_to_decel")?,
+            cruise_ratio,
+            accel_to_decel,
             axis_velocity,
             axis_accel: [
                 printer("max_x_accel", accel)?,
@@ -227,6 +332,7 @@ impl Klipper {
                 printer("max_z_accel", accel)?,
             ],
             scale_xy: s.flag("printer", "scale_xy_accel"),
+            turning: printer("max_angular_velocity", f64::INFINITY)?,
             extruder_velocity: s.number(
                 "extruder",
                 "max_extrude_only_velocity",
@@ -245,14 +351,38 @@ impl Klipper {
         };
 
         let retraction = |key: &str, default: f64| s.number("firmware_retraction", key, default);
+        let arcs = |key: &str, default: f64| s.number("gcode_arcs", key, default);
         let mut warnings: Vec<String> = s
             .missing
             .iter()
             .map(|f| format!("{f} is included by the config but wasn't found, so limits set there are missing"))
             .collect();
-        if s.has("motor_control") {
-            warnings.push("Creality's K2 decides its speeds in a part of its firmware that isn't public. This assumes that it does so as Klipper does.".into());
+        if matches!(kinematics, Kinematics::Plain) && !PLAIN.contains(&kind) {
+            warnings.push(format!("{kind} isn't one of Klipper's own kinematics. It was read as the one it is named after."));
         }
+        let bodies: HashMap<_, _> = s
+            .sections()
+            .filter_map(|section| {
+                let name = section.strip_prefix("gcode_macro ")?;
+                let gcode = s.get(section, "gcode").unwrap_or_default();
+                Some((name.trim().to_ascii_uppercase(), gcode))
+            })
+            .collect();
+        let macros = bodies.iter().map(|(name, gcode)| {
+            let matters = |line: &&str| match parse(line) {
+                Command::Code(letter, number, _) => {
+                    let name = format!("{letter}{number}");
+                    name == "M204" || bodies.contains_key(&name)
+                }
+                Command::Named(name, _) => {
+                    ["SET_VELOCITY_LIMIT", "RESET_VELOCITY_LIMIT"].contains(&name.as_str())
+                        || bodies.contains_key(&name)
+                }
+            };
+            let lines = plain_lines(gcode).filter(matters).map(String::from);
+            (name.clone(), lines.collect())
+        });
+        let macros = macros.collect();
         Ok(Self {
             kind: kind.to_string(),
             kinematics,
@@ -260,14 +390,21 @@ impl Klipper {
             limits,
             filament_diameter,
             z_corner,
+            waited: true,
             pressure_advance: (
                 s.number("extruder", "pressure_advance", 0.0)?,
                 s.number("extruder", "pressure_advance_smooth_time", 0.040)?,
             ),
-            arc_segment: match s.has("gcode_arcs") {
-                true => Some(s.number("gcode_arcs", "resolution", 1.0)?),
+            arcs: match s.has("gcode_arcs") {
+                true if new_k2 => Some(Arcs::Accuracy {
+                    accuracy: arcs("resolution", 0.012)?,
+                    shortest: arcs("min_mm_per_arc_segment", 0.1)?,
+                    longest: arcs("max_mm_per_arc_segment", 1.0)?,
+                }),
+                true => Some(Arcs::Length(arcs("resolution", 1.0)?)),
                 false => None,
             },
+            version,
             retraction: match s.has("firmware_retraction") {
                 true => Some(Retraction {
                     length: retraction("retract_length", 0.0)?,
@@ -280,16 +417,31 @@ impl Klipper {
                 }),
                 false => None,
             },
-            macros: s
-                .sections()
-                .filter_map(|k| k.strip_prefix("gcode_macro "))
-                .map(|m| m.trim().to_ascii_uppercase())
-                .collect(),
+            macros,
             warnings,
             absolute_e: true,
             offset: [0.0; 4],
             saved: HashMap::new(),
         })
+    }
+
+    /// Set the limits that a macro sets. Whatever else it does takes a time that isn't in the file.
+    fn follow_macro(&mut self, name: &str, depth: usize, r: &mut Reader) -> Result<(), String> {
+        for line in self.macros.get(name).cloned().unwrap_or_default() {
+            let command = parse(&line);
+            let called = match &command {
+                Command::Code(letter, number, _) => format!("{letter}{number}"),
+                Command::Named(name, _) => name.clone(),
+            };
+            if self.macros.contains_key(&called) && called != "M204" {
+                if depth < NESTED_MACROS {
+                    self.follow_macro(&called, depth + 1, r)?;
+                }
+            } else {
+                self.command(&command, r)?;
+            }
+        }
+        Ok(())
     }
 
     fn set_e_mode(&self, r: &mut Reader) {
@@ -303,7 +455,9 @@ impl Klipper {
                 set(p, "VELOCITY", &mut l.velocity)?;
                 set(p, "ACCEL", &mut l.accel)?;
                 l.corner = p.number("SQUARE_CORNER_VELOCITY")?.unwrap_or(l.corner);
-                if let Some(ratio) = p.number("MINIMUM_CRUISE_RATIO")? {
+                let k2_ratio = p.number("MIN_CRUISE_RATIO")?;
+                let ratio = p.number("MINIMUM_CRUISE_RATIO")?.or(k2_ratio);
+                if let Some(ratio) = ratio {
                     (l.cruise_ratio, l.accel_to_decel) = (ratio, None);
                 }
                 // Kalico takes axis limits here too, but its per-axis printers don't use them.
@@ -316,8 +470,10 @@ impl Klipper {
                     set(p, "Y_ACCEL", &mut l.axis_accel[Y])?;
                 }
                 if let Some(a) = p.number("ACCEL_TO_DECEL")? {
-                    if self.config.accel_to_decel.is_some() {
+                    if self.version < CRUISE_RATIO {
                         l.accel_to_decel = Some(a);
+                    } else if self.version < NO_ACCEL_TO_DECEL {
+                        l.cruise_ratio = ratio.unwrap_or(1.0 - (a / l.accel).min(1.0));
                     } else {
                         r.warn("Ignored ACCEL_TO_DECEL in the file, as firmware does since August 2025.");
                     }
@@ -345,12 +501,16 @@ impl Klipper {
                     p.number("ADVANCE")?.unwrap_or(advance),
                     p.number("SMOOTH_TIME")?.unwrap_or(smooth),
                 );
-                let window =
-                    |(advance, smooth): (f64, f64)| if advance == 0.0 { 0.0 } else { smooth };
-                // Firmware old enough to use max_accel_to_decel stops for every change.
-                let old = self.config.accel_to_decel.is_some();
-                if old || window(new) != window(self.pressure_advance) {
+                let [old, next] =
+                    [self.pressure_advance, new]
+                        .map(|(advance, smooth)| if advance == 0.0 { 0.0 } else { smooth });
+                if self.version < STEADY_ADVANCE || next != old {
                     r.stop();
+                    if !self.waited {
+                        // It waits for half of the old window and half of the new one, each a millisecond at least.
+                        r.pause((0.5 * old).max(0.001) + (0.5 * next).max(0.001));
+                        self.waited = true;
+                    }
                 }
                 self.pressure_advance = new;
             }
@@ -426,10 +586,30 @@ impl Klipper {
                 }
             }
             _ if QUIET.contains(&name) => {}
-            _ => r.untimed(name),
+            _ => {
+                self.follow_macro(name, 0, r)?;
+                r.untimed(name);
+            }
         }
         Ok(())
     }
+}
+
+/// The lines of a macro that it always runs as they are, whatever the printer is doing.
+fn plain_lines(gcode: &str) -> impl Iterator<Item = &str> {
+    let mut conditions = 0;
+    gcode.lines().map(str::trim).filter(move |line| {
+        let plain = conditions == 0 && !line.contains('{');
+        for tag in line.split("{%").skip(1) {
+            let tag = tag.trim_start_matches(['-', '+']).trim_start();
+            if ["if ", "for ", "macro "].iter().any(|t| tag.starts_with(t)) {
+                conditions += 1;
+            } else if tag.starts_with("end") && !tag.starts_with("endset") {
+                conditions -= 1;
+            }
+        }
+        plain && !line.is_empty()
+    })
 }
 
 /// Set `target` if the parameter is there. Klipper stops the print if it isn't above zero.
@@ -466,9 +646,39 @@ impl Firmware for Klipper {
         Toolhead::new(self.kinematics, self.limits)
     }
 
+    /// Rounding can leave nothing of a full circle here.
+    fn angle(&self, from: [f64; 2], centre: [f64; 2], to: [f64; 2], clockwise: bool) -> f64 {
+        crate::gcode::angle(from, centre, to, clockwise)
+    }
+
     fn arc_pieces(&self, arc: &Arc) -> f64 {
         let length = (arc.radius * arc.angle).hypot(arc.rise);
-        (length / self.arc_segment.unwrap_or(1.0)).floor()
+        match self.arcs.unwrap_or(Arcs::Length(1.0)) {
+            Arcs::Length(piece) => (length / piece).floor(),
+            Arcs::Accuracy {
+                accuracy,
+                shortest,
+                longest,
+            } => {
+                let close = (arc.angle / (8.0 * accuracy / arc.radius).sqrt()).ceil();
+                let pieces = (length / longest).floor().max(close);
+                if length / pieces > longest {
+                    (length / longest).ceil()
+                } else if length / pieces < shortest {
+                    (length / shortest).floor()
+                } else {
+                    pieces
+                }
+            }
+        }
+    }
+
+    fn turn(&self, piece: f64, n: usize) -> (f64, f64) {
+        match self.arcs {
+            // Creality took this from Marlin.
+            Some(Arcs::Accuracy { .. }) => rough_turn(piece, n, 25, piece - piece.powi(3) / 6.0),
+            _ => (piece * n as f64).sin_cos(),
+        }
     }
 
     fn begin(&self, r: &mut Reader) {
@@ -563,6 +773,14 @@ impl Firmware for Klipper {
                 |l: &mut Limits, _| (l.cruise_ratio, l.accel_to_decel) = (0.0, None),
             ),
         ];
+        if self.config.turning.is_finite() {
+            raises.push(Raise::new(
+                "Turning speed",
+                "max_angular_velocity",
+                &[],
+                |l: &mut Limits, f| l.turning *= f,
+            ));
+        }
         if self.config.z_corner.is_some() {
             raises.push(Raise::new(
                 "Z corner speed",
@@ -588,6 +806,7 @@ impl Firmware for Klipper {
         };
         match (letter, number) {
             ('G', "0" | "1" | "2" | "3") => {
+                self.waited = false;
                 if let Some(f) = w.get('F')? {
                     above_zero("F", f)?;
                 }
@@ -598,7 +817,7 @@ impl Firmware for Klipper {
                     if w.has('R') {
                         return Err("Klipper needs I and J for an arc, not R".into());
                     }
-                    if self.arc_segment.is_none() {
+                    if self.arcs.is_none() {
                         r.warn("The file uses G2/G3 arcs, but the config has no [gcode_arcs], so Klipper would skip them.");
                     }
                 }
@@ -636,7 +855,8 @@ impl Firmware for Klipper {
             ('G', "28" | "92") | ('M', "109" | "190" | "400") => return Ok(false),
             _ => {
                 let name = format!("{letter}{number}");
-                if self.macros.contains(&name) {
+                if self.macros.contains_key(&name) {
+                    self.follow_macro(&name, 0, r)?;
                     r.untimed(&name);
                 }
                 return Ok(false);

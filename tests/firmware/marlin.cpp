@@ -30,7 +30,12 @@ void HAL_timer_start(const uint8_t, const uint32_t) {}
 void HAL_timer_enable_interrupt(const uint8_t) {}
 void HAL_timer_disable_interrupt(const uint8_t) {}
 bool HAL_timer_interrupt_enabled(const uint8_t) { return false; }
-void HAL_timer_set_compare(const uint8_t timer, const hal_timer_t value) { if (timer == MF_TIMER_STEP) compare = value; }
+void HAL_timer_set_compare(const uint8_t timer, const hal_timer_t value) {
+  if (timer != MF_TIMER_STEP) return;
+  // This is how each interrupt begins. It lasts around 5 us, and does whatever falls due meanwhile.
+  if (value == hal_timer_t(HAL_TIMER_TYPE_MAX)) now += 10;
+  compare = value;
+}
 hal_timer_t HAL_timer_get_compare(const uint8_t) { return compare; }
 hal_timer_t HAL_timer_get_count(const uint8_t) { return ++now; }
 
@@ -42,7 +47,7 @@ void motors_run() {
     const block_t *before = stepper.current_block;
     now = 0;
     TIMER0_IRQHandler();
-    if (stepper.current_block) ticks += compare;
+    if (stepper.current_block) ticks += compare + 1;  // the timer counts from 0 up to this
     if (stepper.current_block && stepper.current_block != before) ++moves;
   }
 }
@@ -66,14 +71,16 @@ int main(int, char **argv) {
   run("G90");  // Marlin 2.1.3 starts with part of its relative/absolute flag unset
   run("M211 S0");
   // It hasn't homed. G92 would only shift the bed, which matters on a delta.
-#ifdef HAS_MARLIN_STATE
+#ifdef OLD_MOTION
   current_position.reset();
   sync_plan_position();
-  marlin_state = MF_RUNNING;
 #else
   motion.position.reset();
   motion.sync_plan_position();
   marlin.setState(MF_RUNNING);
+#endif
+#ifdef HAS_MARLIN_STATE
+  marlin_state = MF_RUNNING;
 #endif
   ready = true;
   if (!strcmp(argv[1], "--settings")) {

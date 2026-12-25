@@ -22,54 +22,82 @@ from pathlib import Path
 from shared import DATA, RAISE, arguments, centred, check, compare, faster, random_print
 
 
+# What the kinds of printers that aren't built around X, Y and Z have instead.
+STEPPERS = {"delta": "abc", "rotary_delta": "abc", "winch": "abc"}
+STEPPERS |= {"deltesian": ["left", "right", "y"], "polar": ["bed", "arm", "z"]}
+TURNING = {("polar", "bed"), *(("rotary_delta", arm) for arm in "abc")}
+PARTS = {
+    "rotary_delta": "[printer]\nshoulder_radius: 100\nshoulder_height: 1200\n"
+    "[stepper_a]\nupper_arm_length: 500\nlower_arm_length: 900\n",
+    "winch": "[stepper_a]\nanchor_x: 0\nanchor_y: -2000\nanchor_z: -100\n"
+    "[stepper_b]\nanchor_x: 2000\nanchor_y: 1000\nanchor_z: -100\n"
+    "[stepper_c]\nanchor_x: -2000\nanchor_y: 1000\nanchor_z: 3000\n",
+}
+
+
 def kinematics_of(config):
     return re.search(r"(?m)^kinematics: (\w+)", config)[1]
 
 
 def plan(klipper, config, gcode, scratch):
-    """Seconds of motion and number of moves, from a Klipper process of its own."""
+    """Seconds from the first move to the last and number of moves, from a Klipper process of its own."""
     kinematics = kinematics_of(config)
     pins = iter(range(100))
     pin = lambda: f"gpiochip0/gpio{next(pins)}"
-    motor = lambda: f"step_pin: {pin()}\ndir_pin: {pin()}\nenable_pin: {pin()}\nmicrosteps: 16\nrotation_distance: 40\n"
+    motor = lambda: f"step_pin: {pin()}\ndir_pin: {pin()}\nenable_pin: {pin()}\nmicrosteps: 16\n"
     rail = "position_endstop: -2000\nposition_min: -2000\nposition_max: 2000\n"
     hardware = "[mcu]\nserial: none\n[force_move]\nenable_force_move: True\n"
     if kinematics == "generic_cartesian":
         for axis in "xyz":
             hardware += f"[carriage {axis}]\nendstop_pin: {pin()}\n{rail}[stepper {axis}]\ncarriages: {axis}\n{motor()}"
+            hardware += "rotation_distance: 40\n"
     else:
-        for axis in "abc" if kinematics == "delta" else "xyz":
-            hardware += f"[stepper_{axis}]\nendstop_pin: {pin()}\n{motor()}"
-            hardware += "position_endstop: 400\n" if kinematics == "delta" else rail
-    hardware += f"[extruder]\n{motor()}heater_pin: {pin()}\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: analog0\n"
+        for name in STEPPERS.get(kinematics, "xyz"):
+            hardware += f"[stepper_{name}]\n{motor()}"
+            hardware += "gear_ratio: 5:1\n" if (kinematics, name) in TURNING else "rotation_distance: 40\n"
+            if kinematics != "winch" and name != "bed":
+                sliding = kinematics in ("delta", "rotary_delta") or name in ("left", "right")
+                hardware += f"endstop_pin: {pin()}\n" + ("position_endstop: 400\n" if sliding else rail)
+    hardware += PARTS.get(kinematics, "") + f"[extruder]\n{motor()}rotation_distance: 40\nheater_pin: {pin()}\n"
+    hardware += "sensor_type: EPCOS 100K B57560G104F\nsensor_pin: analog0\n"
     hardware += "control: watermark\nmin_temp: 0\nmax_temp: 300\n"
     scratch = Path(tempfile.mkdtemp(dir=scratch))
     (scratch / "printer.cfg").write_text(hardware + config)
     (scratch / "in.gcode").write_text("SET_KINEMATIC_POSITION X=0 Y=0 Z=0\n" + gcode)
     command = [sys.executable, __file__, "--inside", str(klipper), str(scratch)]
-    out = subprocess.run(command, capture_output=True, text=True)
-    if out.returncode or not out.stdout:
+    # On a busy computer Klipper's threads can trip over each other, which stops it.
+    for _ in range(3):
+        out = subprocess.run(command, capture_output=True, text=True)
+        if not out.returncode and out.stdout:
+            break
+    else:
         log = scratch / "log"
         sys.exit(out.stderr[-2000:] + (log.read_text()[-2000:] if log.exists() else ""))
-    seconds, moves = json.loads(out.stdout.splitlines()[-1])
-    return seconds + sum(float(ms) / 1000 for ms in re.findall(r"(?mi)^G4 P(\d+)", gcode)), moves
+    return json.loads(out.stdout.splitlines()[-1])
 
 
 def inside(klipper, scratch):
-    """Run Klipper in file output mode, adding up the moves it plans."""
+    """Run Klipper in file output mode, and see how far the moves take the printer's clock."""
     sys.path.insert(0, f"{klipper}/klippy")
     import klippy
     import toolhead
     from extras import motion_queuing
 
-    total = [0.0, 0]
-    flush = toolhead.LookAheadQueue.flush
+    counts, start, end = [], None, 0.0
+    flush, process = toolhead.LookAheadQueue.flush, toolhead.ToolHead._process_lookahead
 
     def counted(queue, lazy=False):
         moves = flush(queue, lazy)
-        total[0] += sum(m.accel_t + m.cruise_t + m.decel_t for m in moves)
-        total[1] += len(moves)
+        counts.append((sum(m.accel_t + m.cruise_t + m.decel_t for m in moves), len(moves)))
         return moves
+
+    def timed(head, lazy=False):
+        nonlocal start, end
+        process(head, lazy)
+        seconds, moves = counts[-1]
+        if moves:
+            end = head.print_time
+            start = end - seconds if start is None else start
 
     def background(queuing, eventtime):
         # This mode's own version can empty the look-ahead queue in mid-file, which a printer never does.
@@ -79,7 +107,7 @@ def inside(klipper, scratch):
         queuing.do_kick_flush_timer = True
         return queuing.reactor.NEVER
 
-    toolhead.LookAheadQueue.flush = counted
+    toolhead.LookAheadQueue.flush, toolhead.ToolHead._process_lookahead = counted, timed
     motion_queuing.PrinterMotionQueuing._flush_handler_debug = background
     sys.argv = ["klippy.py", f"{scratch}/printer.cfg", "-i", f"{scratch}/in.gcode", "-o", "/dev/null"]
     sys.argv += ["-d", f"{klipper}/out/klipper.dict", "-l", f"{scratch}/log"]
@@ -88,7 +116,7 @@ def inside(klipper, scratch):
     except SystemExit as stop:
         if stop.code:
             raise
-    print("\n" + json.dumps(total))
+    print("\n" + json.dumps((end - start, sum(moves for _, moves in counts))))
 
 
 def scale(text, *keys):
@@ -131,13 +159,20 @@ def changes(config, gcode):
 def random_config(seed):
     r = random.Random(f"config {seed}")
     n = r.randint
-    kinds = ["cartesian", "corexy", "corexz", "hybrid_corexy", "hybrid_corexz", "generic_cartesian", "delta"]
+    kinds = ["cartesian", "corexy", "corexz", "hybrid_corexy", "hybrid_corexz", "generic_cartesian", *STEPPERS]
     kind = r.choice(kinds)
-    towers = "delta_radius: 300\n[stepper_a]\narm_length: 620\n" if kind == "delta" else ""
+    own = {
+        "delta": "delta_radius: 300\n[stepper_a]\narm_length: 620\n",
+        "deltesian": f"slow_ratio: {r.choice([0, 0.6, 3])}\n[stepper_left]\narm_length: 620\narm_x_length: 300\n",
+        "polar": r.choice(["", f"max_angular_velocity: {n(1, 40)}\n"]),
+    }
+    # Klipper refuses options that a printer has no use for.
+    z_speed = "" if kind == "winch" else f"max_z_velocity: {n(5, 40)}\n"
+    z_accel = "" if kind in ("winch", "rotary_delta") else f"max_z_accel: {n(80, 1500)}\n"
     return (
         f"[printer]\nkinematics: {kind}\nmax_velocity: {n(100, 600)}\nmax_accel: {n(1500, 30000)}\n"
         f"square_corner_velocity: {r.choice([0, 1, 5, 5, 8, 15])}\nminimum_cruise_ratio: {r.choice([0, 0.5, 0.5, 0.9])}\n"
-        f"max_z_velocity: {n(5, 40)}\nmax_z_accel: {n(80, 1500)}\n{towers}"
+        f"{z_speed}{z_accel}{own.get(kind, '')}"
         f"[extruder]\nnozzle_diameter: 0.4\nfilament_diameter: 1.75\nmax_extrude_cross_section: 50\n"
         f"max_extrude_only_velocity: {n(25, 120)}\nmax_extrude_only_accel: {n(800, 20000)}\n"
         f"instantaneous_corner_velocity: {r.choice([0.5, 1, 1, 5])}\npressure_advance: {r.choice([0, 0.03])}\n"
@@ -150,7 +185,10 @@ def random_config(seed):
 def random_job(seed):
     config = random_config(seed)
     gcode = random_print(seed, firmware_retraction=True, advance="SET_PRESSURE_ADVANCE ADVANCE=")
-    return config, centred(gcode) if kinematics_of(config) == "delta" else gcode
+    if kinematics_of(config) == "polar":
+        # Its bed can't jump to another angle, so it leaves the centre along X and stays well away from there.
+        return config, centred(gcode, 60).replace("G1 X110.000 Y110.000 F9000", "G1 X110 F9000\nG1 Y110")
+    return config, centred(gcode) if kinematics_of(config) in STEPPERS else gcode
 
 
 def main():

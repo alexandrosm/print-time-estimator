@@ -8,7 +8,7 @@ use std::array::from_fn;
 use std::collections::VecDeque;
 
 use crate::gcode::{self, apply, Arc, Command, Reader, Retraction, E, X, Y, Z};
-use crate::marlin::{fit, jerk_corner, setting, Last, WAITS};
+use crate::marlin::{fit, jerk_corner, old_angle, setting, Last, WAITS};
 use crate::plan::{Ask, Kind, Plan};
 use crate::{Firmware, Planner, Raise};
 
@@ -205,6 +205,14 @@ impl Firmware for Mk3 {
 
     fn begin(&self, r: &mut Reader) {
         r.state.flow_moves_e = true;
+    }
+
+    fn angle(&self, from: [f64; 2], centre: [f64; 2], to: [f64; 2], clockwise: bool) -> f64 {
+        old_angle(from, centre, to, clockwise)
+    }
+
+    fn turn(&self, piece: f64, n: usize) -> (f64, f64) {
+        gcode::rough_turn(piece, n, 26, piece - piece.powi(3) / 6.0)
     }
 
     fn arc_pieces(&self, arc: &Arc) -> f64 {
@@ -431,15 +439,15 @@ struct Block {
     /// In mm/s², and in steps.
     accel: f64,
     accel_steps: u32,
-    nominal: f64,
+    nominal: f32,
     nominal_rate: u32,
     /// The speed from which it can stop at once, which is how it ends if nothing follows.
-    safe: f64,
+    safe: f32,
     /// It starts from a stop, or as good as one. Moves before it don't change any more.
     from_halt: bool,
     /// How fast it may be entered, and how fast it will be given what is queued behind it.
-    max_entry: f64,
-    entry: f64,
+    max_entry: f32,
+    entry: f32,
 }
 
 /// How long the step timer waits at a step rate, for a table that goes up in this many steps per second.
@@ -487,14 +495,14 @@ fn multiply(x: u32, y: u32) -> u16 {
 
 impl Block {
     /// The fastest speed it can get to over its length.
-    fn reach(&self, entry: f64) -> f64 {
-        (entry * entry + 2.0 * self.accel * self.dist).sqrt()
+    fn reach(&self, entry: f32) -> f32 {
+        (entry * entry + 2.0 * self.accel as f32 * self.dist as f32).sqrt()
     }
 
     /// How long the step interrupt takes over it, the speed it gets to, and how long it holds that.
-    fn step_through(&self, entry: f64, exit: f64) -> (f64, f64, f64) {
-        let per_mm = f64::from(self.nominal_rate) / self.nominal;
-        let rate = |speed: f64| {
+    fn step_through(&self, entry: f32, exit: f32) -> (f64, f64, f64) {
+        let per_mm = self.nominal_rate as f32 / self.nominal;
+        let rate = |speed: f32| {
             ((speed * per_mm).ceil() as u32)
                 .max(MIN_RATE)
                 .min(self.nominal_rate)
@@ -523,6 +531,7 @@ impl Block {
 
         let pace = (f64::from(self.accel_steps) * f64::from(1 << 24) / TICKS) as u32;
         let (first, last, nominal) = (first as u16, last as u16, self.nominal_rate as u16);
+        // The timer counts from 0 up to the number it gets, which takes a tick more than the firmware thinks.
         let (mut ticks, mut held) = (0u64, 0u64);
         let mut top = first;
         let (start, mut at_once) = wait(first);
@@ -537,7 +546,7 @@ impl Block {
                 let (t, n) = wait(top);
                 at_once = n;
                 rising += u32::from(t);
-                u64::from(t)
+                u64::from(t) + 1
             } else if done_now > down_from {
                 let lost = multiply(falling, pace);
                 let rate = if lost > top {
@@ -548,15 +557,16 @@ impl Block {
                 let (t, n) = wait(rate);
                 at_once = n;
                 falling += u32::from(t);
-                u64::from(t)
+                u64::from(t) + 1
             } else {
                 // Steady from here until it brakes.
                 let (t, n) = wait(nominal);
                 at_once = n;
                 let rest = (down_from.min(steps - 1).saturating_sub(done_now)) / u64::from(n);
                 done += rest * u64::from(n);
-                held += (rest + 1) * u64::from(t);
-                (rest + 1) * u64::from(t)
+                let steady = (rest + 1) * (u64::from(t) + 1);
+                held += steady;
+                steady
             };
             ticks += ticks_now;
             if ends {
@@ -566,9 +576,9 @@ impl Block {
         let top = if held > 0 {
             self.nominal
         } else {
-            f64::from(top) / per_mm
+            f32::from(top) / per_mm
         };
-        (ticks as f64 / TICKS, top, held as f64 / TICKS)
+        (ticks as f64 / TICKS, top.into(), held as f64 / TICKS)
     }
 }
 
@@ -579,7 +589,7 @@ pub struct Buffer {
     exact: [f64; 4],
     queue: VecDeque<Block>,
     /// How fast the first move ends, once it is under way.
-    end: Option<f64>,
+    end: Option<f32>,
     last: Option<Last>,
 }
 
@@ -618,40 +628,54 @@ impl Buffer {
             self.advance(plan);
         }
         let l = self.limits;
-        let target: [f64; 4] = from_fn(|i| (to.to[i] * l.steps[i]).round());
+        let target: [f64; 4] = from_fn(|i| gcode::nearest_step(to.to[i], l.steps[i]));
         let count: [f64; 4] = from_fn(|i| (target[i] - self.position[i]).abs());
         let most = count.iter().fold(0.0, |a: f64, b| a.max(*b));
         if most <= DROP_STEPS {
             return;
         }
-        let d: [f64; 4] = from_fn(|i| (target[i] - self.position[i]) / l.steps[i]);
+        // In single precision, like the firmware, because rounding decides about the steps a second.
+        let single: [f32; 4] =
+            from_fn(|i| (target[i] - self.position[i]) as f32 / l.steps[i] as f32);
+        let d = single.map(f64::from);
         self.position = target;
         let exact: [f64; 4] = from_fn(|i| to.to[i] - self.exact[i]);
         self.exact = to.to;
         let flat = count[..3].iter().any(|n| *n > DROP_STEPS);
-        let dist = match flat {
-            true => (d[X] * d[X] + d[Y] * d[Y] + d[Z] * d[Z]).sqrt(),
-            false => d[E].abs(),
+        let [x, y, z, e] = single;
+        let single = match flat {
+            true => (x * x + y * y + z * z).sqrt(),
+            false => e.abs(),
         };
+        let dist = f64::from(single);
         let ask = plan.ask(&exact, dist, to.speed);
         let slowest = if count[E] > 0.0 {
             l.min_speed
         } else {
             l.min_travel_speed
         };
-        let mut nominal = ask.speed.max(slowest);
+        // How many moves like this one would fit in a second. Those across the bed go by M220, even at 100%.
+        let speed = match d[X] != 0.0 || d[Y] != 0.0 {
+            true => (ask.speed * 60.0) as f32 * 100.0 * (1.0 / 6000.0),
+            false => ask.speed as f32,
+        };
+        let mut fit_in = speed.max(slowest as f32) * (1.0 / single);
         let queued = self.queue.len();
-        let time = dist / nominal;
-        if queued > 1 && queued < 8 && time < l.min_segment_time {
+        if queued > 1 && queued < 8 {
             // Slow short moves down while the buffer is still filling up.
-            nominal = dist / (time + 2.0 * (l.min_segment_time - time) / queued as f64);
+            let time = (1e6 / fit_in).round() as i64;
+            let short = (l.min_segment_time * 1e6).round() as i64 - time;
+            if short > 0 {
+                fit_in = 1e6 / (time + 2 * short / queued as i64) as f32;
+            }
         }
         let rate = d.map(|d| d / dist);
         let steps_per_mm = most / dist;
-        let asked = (nominal * steps_per_mm).ceil();
-        let factor = fit(&rate.map(|r| r * nominal), &l.speed);
-        nominal *= factor;
-        let speed = rate.map(|r| r * nominal);
+        let speed = d.map(|d| d as f32 * fit_in);
+        let factor = fit(&speed, &l.speed);
+        let speed = speed.map(|v| v * factor);
+        let nominal = single * fit_in * factor;
+        let asked = (most as f32 * fit_in).ceil();
 
         let mut accel = (l.retract_accel * steps_per_mm).ceil();
         if count[..3].iter().any(|n| *n > 0.0) {
@@ -681,10 +705,11 @@ impl Buffer {
         let mut safe = nominal;
         let mut limited = false;
         for (speed, jerk) in speed.iter().zip(&l.jerk) {
-            if speed.abs() > *jerk {
+            let jerk = *jerk as f32;
+            if speed.abs() > jerk {
                 safe = match limited {
                     true => safe.min(jerk * nominal / speed.abs()),
-                    false => *jerk,
+                    false => jerk,
                 };
                 limited = true;
             }
@@ -694,7 +719,7 @@ impl Buffer {
             None => (safe, true),
         };
         let accel_mm = accel / steps_per_mm;
-        let entry = max_entry.min((safe * safe + 2.0 * accel_mm * dist).sqrt());
+        let entry = max_entry.min((safe * safe + 2.0 * accel_mm as f32 * single).sqrt());
         self.last = Some(Last {
             unit: rate,
             speed,

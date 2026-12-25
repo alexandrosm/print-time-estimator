@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 use std::iter::Enumerate;
 use std::str::Lines;
 
-use crate::plan::GROUPS;
+use crate::plan::{GROUPS, PAUSES};
 use crate::Firmware;
 
 pub const X: usize = 0;
@@ -27,7 +27,8 @@ pub enum Op {
     /// New limits, by their place in the batch's list.
     Limits(usize),
     Stop,
-    Pause(f64),
+    /// Seconds that count under this group.
+    Pause(usize, f64),
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +49,10 @@ pub struct Curve {
     /// How much of the arc comes after this piece.
     pub left: f32,
     pub first: bool,
+    /// Of the whole arc, across its plane.
+    pub length: f32,
+    /// Which way the whole arc starts and ends, as angles in its plane.
+    pub headings: [f32; 2],
 }
 
 /// An arc that is about to be cut into straight pieces.
@@ -55,6 +60,7 @@ pub struct Arc {
     pub radius: f64,
     /// In radians, always positive.
     pub angle: f64,
+    pub clockwise: bool,
     /// Travel across the arc's plane.
     pub rise: f64,
     pub speed: f64,
@@ -120,6 +126,11 @@ impl<'a> Words<'a> {
 pub struct Params<'a>(&'a str);
 
 impl<'a> Params<'a> {
+    /// The same read as letters and numbers.
+    pub fn words(&self) -> Words<'a> {
+        Words::new(self.0)
+    }
+
     pub fn text(&self, name: &str) -> Option<&'a str> {
         let mut pairs = self.0.split_whitespace().filter_map(|p| p.split_once('='));
         let (_, value) = pairs.rfind(|(k, _)| k.eq_ignore_ascii_case(name))?;
@@ -231,7 +242,22 @@ impl Reader {
     }
 
     pub fn pause(&mut self, seconds: f64) {
-        self.ops.push(Op::Pause(seconds));
+        self.ops.push(Op::Pause(PAUSES, seconds));
+    }
+
+    /// Stand still for something that is worth its own line in the report.
+    pub fn pause_for(&mut self, what: &str, seconds: f64) {
+        let group = self.group(what);
+        self.ops.push(Op::Pause(group, seconds));
+    }
+
+    /// The group with this name, which may be new.
+    fn group(&mut self, name: &str) -> usize {
+        let place = self.groups.iter().position(|g| g == name);
+        place.unwrap_or_else(|| {
+            self.groups.push(name.to_string());
+            self.groups.len() - 1
+        })
     }
 
     /// List a command that takes time this tool can't know.
@@ -270,12 +296,7 @@ impl Reader {
         Ok(())
     }
 
-    fn arc(
-        &mut self,
-        clockwise: bool,
-        w: &Words,
-        pieces: impl Fn(&Arc) -> f64,
-    ) -> Result<(), String> {
+    fn arc(&mut self, clockwise: bool, w: &Words, firmware: &impl Firmware) -> Result<(), String> {
         self.state.feed(w)?;
         let s = &self.state;
         let from: [f64; 3] = std::array::from_fn(|i| s.at[i]);
@@ -314,47 +335,47 @@ impl Reader {
         }
         let (ca, cb) = (from[a] + i, from[b] + j);
         let (ra, rb) = (end[a] - ca, end[b] - cb);
-        let mut angle = (-i * rb + j * ra).atan2(-i * ra - j * rb);
-        if angle < 0.0 {
-            angle += TAU;
-        }
-        if clockwise {
-            angle -= TAU;
-        }
-        if angle == 0.0 && da == 0.0 && db == 0.0 {
-            angle = TAU;
-        }
+        let angle = firmware.angle([from[a], from[b]], [i, j], [end[a], end[b]], clockwise);
         let radius = i.hypot(j);
         let rise = end[across] - from[across];
         let speed = s.speed * s.speed_factor;
-        let pieces = pieces(&Arc {
+        let arc = Arc {
             radius,
             angle: angle.abs(),
+            clockwise: angle < 0.0,
             rise,
             speed,
             speed_factor: s.speed_factor,
-        })
-        .max(1.0);
+        };
+        let pieces = firmware.arc_pieces(&arc).max(1.0);
 
         let e = w
             .get('E')?
             .map_or(0.0, |v| if s.relative_e { v } else { v - s.e });
-        let e_step = e / pieces;
         let flow = s.flow_factor;
-        for n in 1..=pieces as usize {
+        let side = if clockwise { -1.0 } else { 1.0 };
+        let heading = |out: [f64; 2]| (side * out[0]).atan2(-side * out[1]) as f32;
+        let headings = [heading([-i, -j]), heading([ra, rb])];
+        let last = pieces.ceil() as usize;
+        let mut done = 0.0;
+        for n in 1..=last {
             let mut to = end;
-            if n < pieces as usize {
-                let (sin, cos) = (n as f64 * (angle / pieces)).sin_cos();
+            if n < last {
+                let (sin, cos) = firmware.turn(angle / pieces, n);
                 to[a] = ca - i * cos + j * sin;
                 to[b] = cb - i * sin - j * cos;
                 to[across] = from[across] + n as f64 * (rise / pieces);
             }
             self.state.at[..3].copy_from_slice(&to);
-            self.state.at[E] += e_step * flow;
+            let share = (n as f64 / pieces).min(1.0);
+            self.state.at[E] += e * (share - done) * flow;
+            done = share;
             let curve = Curve {
                 radius: radius as f32,
-                left: (radius * angle.abs() * (1.0 - n as f64 / pieces)) as f32,
+                left: (radius * angle.abs() * (1.0 - share)) as f32,
                 first: n == 1,
+                length: (radius * angle.abs()) as f32,
+                headings,
             };
             self.go_curved(speed, Some(curve));
         }
@@ -435,6 +456,22 @@ impl State {
     }
 }
 
+/// On which step a motor stands, in Marlin and in firmware based on it. Those use single precision, and that can decide
+/// about half a step, and so about a move that is only just long enough to count.
+pub(crate) fn nearest_step(at: f64, steps_per_mm: f64) -> f64 {
+    (at as f32 * steps_per_mm as f32).round().into()
+}
+
+/// [`Firmware::turn`] in Marlin and in firmware based on it. It takes a rough sine and cosine to turn by one piece at a
+/// time, which is far off in small circles of few pieces. Only one in `every` is worked out in full.
+pub(crate) fn rough_turn(piece: f64, n: usize, every: usize, sine: f64) -> (f64, f64) {
+    let rough = n % every;
+    let cosine = 1.0 - 0.5 * piece * piece;
+    let grown = sine.hypot(cosine).powi(rough as i32);
+    let angle = (n - rough) as f64 * piece + rough as f64 * sine.atan2(cosine);
+    (grown * angle.sin(), grown * angle.cos())
+}
+
 /// Absolute E values keep growing, while relative ones go up and down.
 fn looks_relative(text: &str) -> bool {
     let (mut last, mut up, mut down) = (0.0, 0, 0);
@@ -512,12 +549,18 @@ impl<'a, F: Firmware> Source<'a, F> {
             }
             _ => code,
         };
+        let code = match code {
+            "" => self.firmware.hidden(comment).unwrap_or(code),
+            _ => code,
+        };
         if code.is_empty() {
             let name = comment
                 .strip_prefix("TYPE:")
                 .or_else(|| comment.strip_prefix(" FEATURE: "));
             if let Some(name) = name {
-                self.feature(name.split(" (").next().unwrap_or_default().trim());
+                let name = name.split(" (").next().unwrap_or_default().trim();
+                let group = self.reader.group(name);
+                self.reader.ops.push(Op::Feature(group));
             }
             return Ok(());
         }
@@ -532,15 +575,6 @@ impl<'a, F: Firmware> Source<'a, F> {
         Ok(())
     }
 
-    fn feature(&mut self, name: &str) {
-        let groups = &mut self.reader.groups;
-        let group = groups.iter().position(|g| g == name).unwrap_or_else(|| {
-            groups.push(name.to_string());
-            groups.len() - 1
-        });
-        self.reader.ops.push(Op::Feature(group));
-    }
-
     /// Commands that every firmware reads the same way.
     fn shared(&mut self, command: &Command) -> Result<(), String> {
         let Command::Code(letter, number, w) = command else {
@@ -550,8 +584,7 @@ impl<'a, F: Firmware> Source<'a, F> {
         match (letter, *number) {
             ('G', "0" | "1") => r.line(w, true)?,
             ('G', "2" | "3") => {
-                let firmware = &self.firmware;
-                r.arc(*number == "2", w, |arc| firmware.arc_pieces(arc))?;
+                r.arc(*number == "2", w, &self.firmware)?;
             }
             ('G', "4") => {
                 let seconds = match w.get('S')? {
@@ -594,7 +627,7 @@ impl<'a, F: Firmware> Source<'a, F> {
     }
 }
 
-fn parse(code: &str) -> Command<'_> {
+pub(crate) fn parse(code: &str) -> Command<'_> {
     let bytes = code.as_bytes();
     if bytes.len() > 1 && bytes[1].is_ascii_digit() {
         let end = 1 + bytes[1..]
@@ -617,6 +650,23 @@ fn parse(code: &str) -> Command<'_> {
         let args = args.split('#').next().unwrap_or_default();
         Command::Named(name.to_ascii_uppercase(), Params(args))
     }
+}
+
+/// How far an arc turns, the way Klipper works it out. A full circle can come out as nothing at all by rounding.
+pub fn angle(from: [f64; 2], centre: [f64; 2], to: [f64; 2], clockwise: bool) -> f64 {
+    let [i, j] = centre;
+    let (x, y) = (to[0] - (from[0] + i), to[1] - (from[1] + j));
+    let mut angle = (-i * y + j * x).atan2(-i * x - j * y);
+    if angle < 0.0 {
+        angle += TAU;
+    }
+    if clockwise {
+        angle -= TAU;
+    }
+    if angle == 0.0 && from == to {
+        angle = TAU;
+    }
+    angle
 }
 
 pub fn above_zero(name: &str, value: f64) -> Result<f64, String> {

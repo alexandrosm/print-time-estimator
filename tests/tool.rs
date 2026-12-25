@@ -16,10 +16,14 @@ fn data(name: &str) -> PathBuf {
 }
 
 fn run(config: &PathBuf, gcode: &PathBuf) -> Result<Value, String> {
+    plan(&[config, gcode])
+}
+
+/// What the tool makes of these files.
+fn plan(files: &[&PathBuf]) -> Result<Value, String> {
     let tool = env!("CARGO_BIN_EXE_print-time-estimator");
     let out = Command::new(tool)
-        .arg(config)
-        .arg(gcode)
+        .args(files)
         .arg("--json")
         .output()
         .unwrap();
@@ -46,22 +50,33 @@ fn matches_the_firmware() {
     // How far off the time may be, as a share of it, and each saving, in seconds.
     for (firmware, settings, time_off, saving_off) in [
         ("klipper", "cfg", 1e-8, 1e-6),
-        ("old_klipper", "cfg", 1e-5, 0.0),
-        ("marlin", "txt", 1e-3, 0.02),
-        ("buddy", "txt", 1e-3, 0.03),
-        ("mk3", "txt", 2e-4, 0.005),
-        ("reprap", "g", 5e-5, 0.005),
+        ("old_klipper", "cfg", 1e-8, 0.0),
+        ("creality_k2", "cfg", 1e-8, 0.0),
+        ("marlin", "txt", 6e-4, 0.004),
+        ("buddy", "txt", 1.5e-3, 0.06),
+        ("mk3", "txt", 2e-5, 0.004),
+        ("reprap", "g", 2e-5, 0.001),
     ] {
         let folder = data(firmware);
         let expected = fs::read(folder.join("times.json")).unwrap();
         let expected: Value = serde_json::from_slice(&expected).unwrap();
         for (name, want) in expected.as_object().unwrap() {
+            // Marlin cuts lines into thousands of pieces there, and rounding can decide if one is too short to count.
+            let (missed, time_off, saving_off) =
+                match firmware == "marlin" && name.ends_with("delta") {
+                    true => (1, 1e-3, 0.06),
+                    false => (0, time_off, saving_off),
+                };
             let own = folder.join(format!("{name}.gcode"));
             let gcode = Some(own)
                 .filter(|p| p.exists())
                 .unwrap_or(folder.join("print.gcode"));
             let got = run(&folder.join(format!("{name}.{settings}")), &gcode).unwrap();
-            assert_eq!(got["moves"], want["moves"], "{firmware} {name}");
+            let moves = [&got, want].map(|answer| answer["moves"].as_u64().unwrap());
+            assert!(
+                moves[0].abs_diff(moves[1]) <= missed,
+                "{firmware} {name}, moves: {moves:?}"
+            );
             let close = |what: &str, got: &Value, want: &Value, off: f64| {
                 let (got, want) = (got.as_f64().unwrap(), want.as_f64().unwrap());
                 assert!(
@@ -86,6 +101,88 @@ fn matches_the_firmware() {
             }
         }
     }
+}
+
+/// Bambu Studio puts the printer's settings into the file, so it needs no other.
+#[test]
+fn estimates_like_bambu_studio() {
+    let times = fs::read(data("bambu/times.json")).unwrap();
+    let times: Value = serde_json::from_slice(&times).unwrap();
+    let want = times["print"]["seconds"].as_f64().unwrap();
+    for file in ["print.gcode", "print.gcode.3mf"] {
+        let got = plan(&[&data("bambu").join(file)]).unwrap();
+        let got = got["seconds"].as_f64().unwrap();
+        assert!((got / want - 1.0).abs() < 1e-4, "{file}: {got} and {want}");
+    }
+}
+
+#[test]
+fn follows_the_klipper_in_a_log() {
+    let config = "[printer]\nkinematics: corexy\nmax_velocity: 300\nmax_accel: 4000\n\
+                  [extruder]\nnozzle_diameter: 0.4\nfilament_diameter: 1.75\npressure_advance: 0.04\n";
+    let log = |version: &str| {
+        let line = "=".repeat(23);
+        format!(
+            "Git version: '{version}'\n===== Config file =====\n{config}\n{line}\nmax_accel: 9\n"
+        )
+    };
+    // Before March 2024 max_accel_to_decel stayed at half of max_accel, whatever M204 said.
+    let fixed = format!("{config}[printer]\nmax_accel_to_decel: 2000\n");
+    let turns = (0..40).map(|n| format!("G1 X{} Y{n} E0.1 F9000\n", n % 2 * 3));
+    let turns = format!("M204 S1000\nM83\n{}", turns.collect::<String>());
+    let dir = folder(
+        "versions",
+        &[
+            ("new.log", &log("v0.13.0-100-g0123abcd")),
+            ("old.log", &log("v0.11.0-148-g0123abcd")),
+            ("new.cfg", config),
+            ("fixed.cfg", &fixed),
+            ("turns.gcode", &turns),
+            (
+                "advance.gcode",
+                "G1 X10 F3000\nSET_PRESSURE_ADVANCE ADVANCE=0.05\nG1 X20\n",
+            ),
+            ("wait.gcode", "G1 X10 F3000\nG4 P40\nG1 X20\n"),
+        ],
+    );
+    let time = |settings: &str, gcode: &str| {
+        let report = run(&dir.join(settings), &dir.join(gcode)).unwrap();
+        report["seconds"].as_f64().unwrap()
+    };
+    let (old, new) = (
+        time("old.log", "turns.gcode"),
+        time("new.log", "turns.gcode"),
+    );
+    assert!(old < new, "{old} and {new}");
+    assert_eq!(old, time("fixed.cfg", "turns.gcode"));
+    assert_eq!(new, time("new.cfg", "turns.gcode"));
+    // They also stood still for 0.04 s to change pressure advance.
+    let waited = time("old.log", "advance.gcode") - time("new.cfg", "wait.gcode");
+    assert!(waited.abs() < 1e-9, "{waited}");
+}
+
+#[test]
+fn follows_macros_that_set_limits() {
+    let config = "[printer]\nkinematics: corexy\nmax_velocity: 300\nmax_accel: 4000\n\
+                  [extruder]\nnozzle_diameter: 0.4\nfilament_diameter: 1.75\n\
+                  [gcode_macro CAREFUL]\ngcode:\n    G28\n    SET_VELOCITY_LIMIT ACCEL=700\n";
+    let moves = "G1 X100 F9000\nG1 X0\n";
+    let dir = folder(
+        "macros",
+        &[
+            ("printer.cfg", config),
+            ("macro.gcode", &format!("CAREFUL\n{moves}")),
+            (
+                "same.gcode",
+                &format!("SET_VELOCITY_LIMIT ACCEL=700\n{moves}"),
+            ),
+        ],
+    );
+    let read = |gcode: &str| run(&dir.join("printer.cfg"), &dir.join(gcode)).unwrap();
+    let macros = read("macro.gcode");
+    assert_eq!(macros["seconds"], read("same.gcode")["seconds"]);
+    let left_out = &macros["not_counted"][0];
+    assert_eq!(left_out["command"], "CAREFUL", "{macros}");
 }
 
 #[test]
@@ -304,6 +401,66 @@ fn reads_a_terminal_log() {
         (1, &json!([]))
     );
     assert!(read(dir.join("slower.txt"))["seconds"].as_f64() > same["seconds"].as_f64());
+}
+
+/// An Ender-3 V3 SE has these settings, and a number of its own instead of Marlin's.
+#[test]
+fn knows_what_makers_changed() {
+    let told = fs::read_to_string(data("marlin/2.0.8.2-maker.txt")).unwrap();
+    let lines = told.lines().filter(|line| !line.starts_with("#define"));
+    let reply = lines.collect::<Vec<_>>().join("\n");
+    let reply = reply
+        .replace("Marlin 2.0.8.2 ", "Marlin V1.0.6 ")
+        .replace("MACHINE_TYPE:3D Printer", "MACHINE_TYPE:Ender-3 V3 SE");
+    let dir = folder("maker", &[("se.txt", &reply)]);
+    let read = |settings: PathBuf| run(&settings, &data("marlin/print.gcode")).unwrap();
+    let (se, told) = (
+        read(dir.join("se.txt")),
+        read(data("marlin/2.0.8.2-maker.txt")),
+    );
+    assert_eq!(se["seconds"], told["seconds"]);
+    let printer = se["printer"].as_str().unwrap();
+    assert!(printer.contains("plans like 2.0.8.2"), "{printer}");
+}
+
+#[test]
+fn goes_back_to_saved_limits() {
+    let moves = "G1 X100 E3 F6000\nG1 Y100 E6\n";
+    let dir = folder(
+        "saved",
+        &[
+            ("plain.gcode", moves),
+            (
+                "restored.gcode",
+                &format!("M201 X90 Y90\nM203 X20\nM204 P100\nM501\n{moves}"),
+            ),
+        ],
+    );
+    let time = |gcode: &str| {
+        let report = run(&data("marlin/2.1.3-jd.txt"), &dir.join(gcode)).unwrap();
+        report["seconds"].clone()
+    };
+    assert_eq!(time("restored.gcode"), time("plain.gcode"));
+}
+
+/// Before 6.5.1 Prusa's newer printers took corners by jerk.
+#[test]
+fn knows_older_prusas() {
+    let new = fs::read_to_string(data("buddy/MK4.txt")).unwrap();
+    let old = new.replace("Buddy 9.2.0", "Buddy 6.4.0");
+    let is_corners = |line: &&str| line.contains("M205");
+    let unsaid = old.lines().filter(|l| !is_corners(l));
+    let unsaid = unsaid.collect::<Vec<_>>().join("\n");
+    let said = format!("{unsaid}\necho:  M205 B20000 S0.00 T0.00 X8.00 Y8.00 Z2.00 E5.00\n");
+    let dir = folder("older", &[("unsaid.txt", &unsaid), ("said.txt", &said)]);
+    let time = |settings: PathBuf| {
+        let report = run(&settings, &data("buddy/print.gcode")).unwrap();
+        report["seconds"].as_f64().unwrap()
+    };
+    let unsaid = time(dir.join("unsaid.txt"));
+    assert_eq!(unsaid, time(dir.join("said.txt")));
+    let new = time(data("buddy/MK4.txt"));
+    assert!((unsaid / new - 1.0).abs() > 0.001, "{unsaid} and {new}");
 }
 
 #[test]

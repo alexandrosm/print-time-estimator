@@ -5,19 +5,29 @@
 
 use std::array::from_fn;
 use std::collections::VecDeque;
-use std::f64::consts::FRAC_1_SQRT_2;
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
-use crate::gcode::{self, apply, Arc, Command, Reader, Retraction, Words, E, X, Y, Z};
+use crate::gcode::{self, apply, Arc, Command, Curve, Reader, Retraction, Words, E, X, Y, Z};
+use crate::makers::{self, Version};
 use crate::plan::{Ask, Kind, Plan};
 use crate::{Firmware, Planner, Raise};
 
-/// Moves with fewer steps than this wait and join the next one.
-const MIN_STEPS: f64 = 6.0;
-/// Lines an arc is cut into: their shortest and longest length, and how many a full circle has at least.
-const ARC_PIECE: [f64; 2] = [0.1, 1.0];
-const CIRCLE_PIECES: f64 = 72.0;
-/// The same before 2.0.9.2, which had no shortest length.
-const OLD_CIRCLE_PIECES: f64 = 24.0;
+/// How often the timer behind the steps ticks each second. Most 32-bit boards have this one, and steps take whole ticks.
+const TIMER: u64 = 2_000_000;
+/// The speed of the processor, in Hz. Most boards have this one too.
+const PROCESSOR: u64 = 72_000_000;
+/// About how many ticks the interrupt behind the steps lasts. What falls due meanwhile doesn't need one of its own.
+const INTERRUPT: f64 = 12.0;
+/// In mm/s, how fast moves go before the file has set a speed. Since 2.1.2.1, and 25 until then.
+const NEW_FIRST_SPEED: f64 = 4000.0 / 60.0;
+/// The fewest steps a second, until 2.1.3.
+const SLOWEST_RATE: u64 = 120;
+/// Lines an arc is cut into: their shortest and longest length.
+const ARC_PIECE: [f32; 2] = [0.1, 1.0];
+/// How many a full circle has at least before 2.0.9.2, which had no shortest length.
+const OLD_CIRCLE_PIECES: f32 = 24.0;
+/// A full turn. Marlin works in single precision, and rounding can decide how many lines there are.
+const CIRCLE: f32 = TAU as f32;
 
 /// Commands that stop the print for a time that isn't in the file. Any T does too.
 pub(crate) const WAITS: [&str; 24] = [
@@ -192,9 +202,22 @@ impl Delta {
 #[derive(Clone, Copy)]
 struct Build {
     /// 2.1.1 changed how moves set off, and 2.1.3 how corners and very low speeds work.
-    version: [u32; 4],
-    /// S_CURVE_ACCELERATION
+    version: Version,
+    /// S_CURVE_ACCELERATION and ADAPTIVE_STEP_SMOOTHING
     s_curves: bool,
+    smooth: bool,
+    /// MIN_STEPS_PER_SEGMENT: moves with fewer steps wait and join the next one.
+    min_steps: f64,
+    /// How many processor cycles Marlin allows for each interrupt.
+    cycles: u64,
+    /// Whether it leaves out G2 and G3.
+    no_arcs: bool,
+    /// Whether pieces of an arc count with their real length.
+    real_arcs: bool,
+    /// MIN_CIRCLE_SEGMENTS: how many lines a full circle has at least, since 2.0.9.2.
+    circle: f32,
+    /// The lowest speed it takes from an F.
+    lowest_speed: f64,
 }
 
 #[derive(Clone)]
@@ -205,8 +228,28 @@ pub struct Marlin {
     limits: Limits,
     /// M207 and M208. `None` if the firmware was built without firmware retraction.
     retraction: Option<Retraction>,
+    /// What M501 goes back to, and whether the file has gone back to what Marlin was built with instead.
+    saved: Option<(Limits, Option<Retraction>)>,
+    reset: bool,
     filament_diameter: f64,
     warnings: Vec<String>,
+}
+
+/// The start and end of an arc and the angle between them, up to half a turn either way. In single precision like
+/// Marlin, because rounding can decide if a full circle is anything at all.
+fn single_angle(from: [f64; 2], centre: [f64; 2], to: [f64; 2]) -> ([[f32; 2]; 2], f32) {
+    let [from, [i, j], to] = [from, centre, to].map(|at| at.map(|v| v as f32));
+    let (x, y) = (to[0] - (from[0] + i), to[1] - (from[1] + j));
+    ([from, to], (-i * y + j * x).atan2(-i * x - j * y))
+}
+
+/// [`Firmware::angle`] before Marlin 2.0.8. Because of rounding, a full circle clockwise can end up as one the other way.
+pub(crate) fn old_angle(from: [f64; 2], centre: [f64; 2], to: [f64; 2], clockwise: bool) -> f64 {
+    let ([from, to], angle) = single_angle(from, centre, to);
+    let angle = if angle < 0.0 { angle + CIRCLE } else { angle };
+    let angle = if clockwise { angle - CIRCLE } else { angle };
+    let nothing = angle == 0.0 && from == to;
+    if nothing { CIRCLE } else { angle }.into()
 }
 
 /// What Marlin answers to M503.
@@ -217,9 +260,9 @@ pub fn recognise(text: &str) -> bool {
         .all(|code| said.iter().any(|s| s.starts_with(code)))
 }
 
-/// The version of a name such as `Marlin 2.1.2.5` or `Marlin bugfix-2.1.x`.
-fn version(about: &str) -> Option<[u32; 4]> {
-    let version = about.strip_prefix("Marlin ")?;
+/// The version in a name such as `Marlin 2.1.2.5`.
+fn version(about: &str) -> Option<Version> {
+    let version = about.strip_prefix("Marlin ")?.split_whitespace().next()?;
     let version = version.trim_start_matches("bugfix-");
     let mut numbers = version.split(['.', '-']).map(|n| n.parse().ok());
     let (major, minor) = (numbers.next()??, numbers.next()??);
@@ -247,7 +290,7 @@ impl Limits {
                 let at = delta.carriages(at);
                 from_fn(|i| (at[i] * self.steps[i] as f32).round().into())
             }
-            _ => from_fn(|i| (at[i] * self.steps[i]).round()),
+            _ => from_fn(|i| gcode::nearest_step(at[i], self.steps[i])),
         }
     }
 }
@@ -269,6 +312,8 @@ impl Marlin {
             })
         };
 
+        let hidden = makers::find(reply.unwrap_or_default());
+
         let mut codes: Vec<_> = text.lines().filter_map(setting).collect();
         let has = |code: &str| codes.iter().any(|c| c.starts_with(code));
 
@@ -284,7 +329,8 @@ impl Marlin {
                     .filter_map(|l| l.trim().strip_prefix("#define "));
                 let mut names = names.filter_map(|l| l.split_whitespace().next());
                 let known = names.find(|name| Motors::named(name).is_some());
-                known.unwrap_or("Cartesian").into()
+                let otherwise = if hidden.corexy { "COREXY" } else { "Cartesian" };
+                known.unwrap_or(otherwise).into()
             }
         };
         let plain = kind.trim_end_matches("Cartesian");
@@ -296,8 +342,16 @@ impl Marlin {
             }
         }
         let mut warnings = Vec::new();
-        let mut about = after("FIRMWARE_NAME:").map_or(String::new(), |s| words(s, 2));
-        let version = version(&about).filter(|v| *v >= [2, 0, 0, 0]);
+        // Such as Marlin 2.1.2.5 (Dec 5 2024 21:39:16) SOURCE_CODE_URL:..., or on a LulzBot
+        // Marlin FIRMWARE_VERSION:1.1.8.4 EXTRUDER_TYPE:...
+        let name = after("FIRMWARE_NAME:").unwrap_or_default();
+        let name = name.replacen("FIRMWARE_VERSION:", "", 1);
+        let name = name.split([',', '(']).next().unwrap_or_default();
+        let name = name.split_whitespace().take_while(|w| !w.contains(':'));
+        let mut about = name.collect::<Vec<_>>().join(" ");
+        about = about.replace("Marlin Marlin", "Marlin");
+        let own = version(&about).filter(|v| *v >= [2, 0, 0, 0]);
+        let version = hidden.version.or(own);
         if about.is_empty() {
             warnings.push("The settings don't say which Marlin this is, so it was read as 2.0. Add the reply to M115 to be sure.".into());
             about = "Marlin 2.0".into();
@@ -311,22 +365,53 @@ impl Marlin {
             .iter()
             .any(|c| c.starts_with("M205 ") && c.contains('J'));
         // M503 rounds this to two decimals, which turns Marlin's own 0.013 into 0.01.
+        let rounded = format!("J{:.2}", hidden.deviation);
         let exact = match define("JUNCTION_DEVIATION_MM") {
             Some(mm) => Some(format!("M205 J{mm}")),
-            None if codes.iter().any(|c| c.contains(" J0.01")) => {
-                warnings.push("Marlin rounds M205 J, so J0.01 was read as its default of 0.013. If you changed it, add a line such as #define JUNCTION_DEVIATION_MM 0.01 to the settings.".into());
-                Some("M205 J0.013".into())
+            None if codes
+                .iter()
+                .any(|c| c.split_whitespace().any(|w| w == rounded)) =>
+            {
+                let usual = hidden.deviation;
+                warnings.push(format!("Marlin rounds M205 J, so J{usual:.2} was read as its default of {usual}. If you changed it, add a line such as #define JUNCTION_DEVIATION_MM {usual:.2} to the settings."));
+                Some(format!("M205 J{usual}"))
             }
             None => None,
         };
         let version = version.unwrap_or([2, 0, 0, 0]);
+        if own != Some(version) && hidden.version.is_some() {
+            about += &match version {
+                makers::EARLY_2021 => ", which plans like Marlin from early 2021".into(),
+                [a, b, c, 0] => format!(", which plans like {a}.{b}.{c}"),
+                [a, b, c, d] => format!(", which plans like {a}.{b}.{c}.{d}"),
+            };
+        }
+        if about.contains("Marlin bugfix-2.0.x") && text.contains("MACHINE_TYPE:Anycubic") {
+            warnings.push("If this is a Kobra Max or a Kobra Plus, it runs everything below 5 mm/s at 5 mm/s. This doesn't take that into account.".into());
+        }
+        let number = |name: &str| define(name).and_then(|v| v.parse().ok());
         let mixed_up = ([2, 0, 6, 0]..[2, 0, 9, 6]).contains(&version)
             || ([2, 1, 0, 0]..[2, 1, 2, 0]).contains(&version);
+        let s_curves = hidden.s_curves || define("S_CURVE_ACCELERATION").is_some();
+        let cycles = [
+            (true, if version < [2, 1, 2, 0] { 940 } else { 1170 }),
+            (s_curves, 40),
+            (has("M900"), if version < [2, 1, 3, 0] { 208 } else { 164 }),
+            (has("M593"), 384),
+        ];
         let marlin = Self {
             about,
             build: Build {
                 version,
-                s_curves: define("S_CURVE_ACCELERATION").is_some(),
+                cycles: cycles.iter().filter(|(on, _)| *on).map(|(_, n)| n).sum(),
+                s_curves,
+                smooth: hidden.smooth || define("ADAPTIVE_STEP_SMOOTHING").is_some(),
+                min_steps: number("MIN_STEPS_PER_SEGMENT").unwrap_or(hidden.min_steps as usize)
+                    as f64,
+                no_arcs: hidden.no_arcs || text.contains("Cap:ARCS:0"),
+                real_arcs: hidden.real_arcs || version >= [2, 0, 6, 0],
+                circle: hidden.circle,
+                lowest_speed: hidden.lowest_speed,
             },
             // Marlin's own defaults, for whatever the replies leave out.
             limits: Limits {
@@ -346,9 +431,7 @@ impl Marlin {
                 advance: has("M900 ").then_some(0.0),
                 jump_axis: if mixed_up { X } else { E },
                 steps: [80.0, 80.0, 400.0, 500.0],
-                buffer: define("BLOCK_BUFFER_SIZE")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(16),
+                buffer: number("BLOCK_BUFFER_SIZE").unwrap_or(hidden.buffer),
             },
             retraction: has("M207 ").then_some(Retraction {
                 length: 3.0,
@@ -359,12 +442,15 @@ impl Marlin {
                 hop_speed: [0.0; 2],
                 stops: false,
             }),
+            saved: None,
+            reset: false,
             filament_diameter: 1.75,
             warnings,
         };
         codes.extend(exact.as_deref());
         let (mut marlin, reader) = apply(&codes.join("\n"), marlin)?;
         marlin.warnings.extend(reader.warnings);
+        marlin.saved = Some((marlin.limits, marlin.retraction));
         Ok(marlin)
     }
 }
@@ -404,23 +490,60 @@ impl Firmware for Marlin {
         for warning in &self.warnings {
             r.warn(warning);
         }
+        if self.build.version >= [2, 1, 2, 1] {
+            r.state.speed = NEW_FIRST_SPEED;
+        }
+    }
+
+    fn angle(&self, from: [f64; 2], centre: [f64; 2], to: [f64; 2], clockwise: bool) -> f64 {
+        if self.build.version < makers::EARLY_2021 {
+            return old_angle(from, centre, to, clockwise);
+        }
+        let ([from, to], angle) = single_angle(from, centre, to);
+        let side = if clockwise { -CIRCLE } else { CIRCLE };
+        let same = (from[0] - to[0]).abs().max((from[1] - to[1]).abs()) <= 1e-6;
+        match angle {
+            _ if same => side,
+            angle if (angle < 0.0) == clockwise => angle,
+            angle => angle + side,
+        }
+        .into()
+    }
+
+    fn turn(&self, piece: f64, n: usize) -> (f64, f64) {
+        let sine = match self.build.version < [2, 0, 6, 0] {
+            true => piece,
+            false => piece - piece.powi(3) / 6.0,
+        };
+        gcode::rough_turn(piece, n, 25, sine)
     }
 
     fn arc_pieces(&self, arc: &Arc) -> f64 {
-        let length = arc.radius * arc.angle;
-        let turn = arc.angle / std::f64::consts::TAU;
-        let whole = (length / ARC_PIECE[1]).floor();
-        if self.build.version < [2, 0, 9, 2] {
-            return whole.max((OLD_CIRCLE_PIECES * turn).ceil());
+        let (angle, [shortest, longest]) = (arc.angle as f32, ARC_PIECE);
+        let length = arc.radius as f32 * angle;
+        let version = self.build.version;
+        if version < [2, 0, 9, 2] {
+            let least = match version < makers::EARLY_2021 {
+                // Clockwise arcs got the number that the rest of the circle needs.
+                true if arc.clockwise => OLD_CIRCLE_PIECES * ((CIRCLE - angle) / CIRCLE),
+                true => OLD_CIRCLE_PIECES * (angle / CIRCLE),
+                false => OLD_CIRCLE_PIECES * angle / CIRCLE,
+            };
+            let whole = (length.hypot(arc.rise as f32) / longest).floor();
+            return whole.max(least.ceil()).into();
         }
-        let pieces = whole.max((CIRCLE_PIECES * turn).ceil());
-        if length / pieces < ARC_PIECE[0] {
-            (length / ARC_PIECE[0]).floor()
-        } else if length / pieces > ARC_PIECE[1] {
-            (length / ARC_PIECE[1]).ceil()
-        } else {
-            pieces
-        }
+        let least = (self.build.circle * (angle / CIRCLE)).ceil();
+        let pieces = (length / longest).floor().max(least);
+        let piece = length / pieces;
+        let size = piece.clamp(shortest, longest);
+        let pieces = match length / size {
+            _ if (shortest..=longest).contains(&piece) => pieces,
+            // The last piece gets what is left over, unless that is next to nothing.
+            pieces if version < [2, 0, 9, 5] && pieces.fract() * size > 1e-4 => pieces,
+            pieces if version < [2, 0, 9, 5] || piece < shortest => pieces.floor(),
+            pieces => pieces.ceil(),
+        };
+        pieces.into()
     }
 
     fn raises(&self) -> Vec<Raise<Limits>> {
@@ -549,6 +672,15 @@ impl Firmware for Marlin {
         let l = &mut self.limits;
         let axes = [(X, 'X'), (Y, 'Y'), (Z, 'Z'), (E, 'E')];
         match (letter, *number) {
+            ('G', "0" | "1" | "2" | "3") => {
+                if self.reset {
+                    r.warn("The file goes back to the limits that Marlin was built with (M502). This went by the ones in your settings.");
+                }
+                if self.build.no_arcs && matches!(*number, "2" | "3") {
+                    r.warn("The file uses G2/G3 arcs, but this Marlin was built without them, so it would skip them.");
+                }
+                return Ok(false);
+            }
             ('G', "10") => {
                 if let Some(mut retraction) = self.retraction {
                     retraction.hop_speed = [l.speed[Z]; 2];
@@ -623,6 +755,11 @@ impl Firmware for Marlin {
                     }
                 }
             }
+            ('M', "501" | "502") => {
+                self.reset = *number == "502";
+                (*l, self.retraction) = self.saved.unwrap_or((*l, self.retraction));
+                r.limits_changed();
+            }
             ('M', "493") => {
                 if w.get('S')?.unwrap_or(0.0) != 0.0 {
                     r.warn("Fixed-time motion (M493 S1) isn't supported. The times are for Marlin's standard motion.");
@@ -669,16 +806,130 @@ struct Block {
     steps: f64,
     accel: f64,
     nominal2: f64,
+    /// The same as whole steps a second.
+    nominal_rate: u64,
     /// The slowest speed it can start or end at, squared.
     rest2: f64,
     /// How fast it may be entered, and how fast it will be given what is queued behind it.
     max_entry2: f64,
     entry2: f64,
+    pressure: Pressure,
+}
+
+/// What linear advance needs more interrupts for.
+#[derive(Clone, Copy)]
+enum Pressure {
+    Off,
+    /// Each step of pressure, so many a second while the speed changes.
+    Steps(f64),
+    /// Since 2.1.1 a share of all steps, and of those a second that the pressure adds while the speed changes.
+    Share {
+        share: f64,
+        added: f64,
+    },
+}
+
+impl Pressure {
+    /// How many more there are for each regular one. `change` is 1 while the speed goes up, and -1 while it goes down.
+    fn interrupts(self, rate: u64, ticks: u64, change: f64) -> f64 {
+        let a_second = match self {
+            Self::Off => return 0.0,
+            Self::Steps(a_second) => a_second * change.abs(),
+            Self::Share { share, added } => share * (rate as f64 + change * added).abs(),
+        };
+        a_second / TIMER as f64 * (ticks as f64 - 2.0 * INTERRUPT).max(0.0)
+    }
 }
 
 impl Build {
     fn since_2_1_3(&self) -> bool {
         self.version >= [2, 1, 3, 0]
+    }
+
+    /// 2.1.1 and 2.0.9.5 got a planner that was partly rewritten. It also gets to know the radius of an arc, and how much
+    /// of it is still to come.
+    fn reworked(&self) -> bool {
+        self.version >= [2, 1, 1, 0] || ([2, 0, 9, 5]..[2, 1, 0, 0]).contains(&self.version)
+    }
+
+    /// Whether this version misses that a move speeds up too fast for one of its motors. Until 2.0.8 it checked that in
+    /// 32 bits, which can overflow. `rate` is in steps a second squared, for the motor that takes the most steps.
+    fn overlooks(&self, axis: usize, rate: f64, count: &[f64; 4], most: f64, l: &Limits) -> bool {
+        const FULL: f64 = 4_294_967_296.0;
+        let allowed = |axis: usize| (l.accel[axis] * l.steps[axis]).floor();
+        let highest = (0..4).map(allowed).fold(1.0, f64::max);
+        // It works out longer moves with fractions, which don't overflow.
+        self.version < [2, 0, 8, 0]
+            && most <= ((FULL - 1.0) / highest).floor()
+            && rate.ceil() * count[axis] % FULL <= allowed(axis) * most
+    }
+
+    /// How many times the interrupt runs for each step, as a power of two.
+    fn smoothing(&self, rate: u64) -> u32 {
+        // As long as interrupts take less than half of the time, or all of it before 2.0.6.
+        let share = if self.version < [2, 0, 6, 0] { 1 } else { 2 };
+        let most = PROCESSOR / self.cycles / share;
+        let mut times = 0;
+        while self.smooth && rate << (times + 1) < most {
+            times += 1;
+        }
+        times
+    }
+}
+
+/// How the speed changes over time, in steps a second and ticks of the timer.
+enum Ramp {
+    Straight {
+        from: u64,
+        to: u64,
+        /// Steps a second for each tick, times 2^24.
+        pace: u64,
+    },
+    /// S_CURVE_ACCELERATION, in the numbers that Marlin has worked out for it.
+    Curve {
+        from: u64,
+        to: u64,
+        ticks: u64,
+        inverse: u64,
+    },
+}
+
+impl Ramp {
+    /// The curve goes from one speed to the other in the time that a straight ramp would take.
+    fn curve(from: u64, to: u64, accel: u64) -> Self {
+        let ticks = (from.abs_diff(to) as f32 / accel as f32 * TIMER as f32) as u64;
+        Self::Curve {
+            from,
+            to,
+            ticks,
+            inverse: u64::from(u32::MAX) / ticks.max(1),
+        }
+    }
+
+    fn rate(&self, elapsed: u64) -> u64 {
+        match *self {
+            Self::Straight { from, to, pace } => {
+                let change = (elapsed * pace + 0x80_0000) >> 24;
+                match from < to {
+                    true => (from + change).min(to),
+                    false => from.saturating_sub(change).max(to),
+                }
+            }
+            Self::Curve { to, ticks, .. } if elapsed >= ticks => to,
+            Self::Curve {
+                from, to, inverse, ..
+            } => {
+                let t = (elapsed * inverse) & 0xffff_ffff;
+                let change = to as i64 - from as i64;
+                let power = |f: u64| (f * t) >> 32;
+                let cubed = power(power(t));
+                let (fourth, fifth) = (power(cubed), power(power(cubed)));
+                let half = |f: u64| (f >> 1) as i64;
+                let rate = ((128 * from as i64) << 31)
+                    + change * (1280 * half(cubed) - 1920 * half(fourth) + 768 * half(fifth));
+                (rate >> 38) as u64
+            }
+        }
     }
 }
 
@@ -687,102 +938,127 @@ impl Block {
         2.0 * self.dist * self.accel
     }
 
-    /// How long Marlin's stepper interrupt takes over the move, the speed it gets to, and how long it holds
-    /// that. The interrupt sets the length of each step by the speed at which the step starts, which adds up at
-    /// the slow ends of a move.
-    fn step_through(&self, entry: f64, exit: f64, build: Build) -> (f64, f64, f64) {
+    /// How long Marlin's stepper interrupt takes over the move, the speed it gets to, and how long it holds that. Each
+    /// step takes a whole number of ticks, set by the speed at which it starts. That adds up at the slow ends of a move.
+    fn step_through(&self, entry: f32, exit: f32, build: &Build) -> (f64, f64, f64) {
         let since_2_1_3 = build.since_2_1_3();
         let per_mm = self.steps / self.dist;
-        let (first, last) = (entry * per_mm, exit * per_mm);
-        let nominal = self.nominal2.sqrt() * per_mm;
-        let accel = self.accel * per_mm;
-        // Older versions can plan a move to end faster than it goes. It doesn't speed up for that.
-        let ramp = |slow: f64| ((nominal * nominal - slow * slow) / (2.0 * accel)).max(0.0);
-        let (up, down) = (ramp(first), ramp(last));
-        let (mut speeds_up, mut brakes) = match since_2_1_3 {
-            true => (up.ceil(), down.ceil()),
-            false => (up.ceil(), down.floor()),
+        let nominal = self.nominal_rate;
+        let share = 1.0 / (self.nominal2 as f32).sqrt();
+        let whole = |speed: f32| match since_2_1_3 {
+            true => (speed * per_mm as f32).round().max(1.0) as u64,
+            false => ((nominal as f32 * (speed * share)).ceil() as u64).max(SLOWEST_RATE),
         };
-        if speeds_up + brakes > self.steps {
-            let middle = (self.steps + up - down) * 0.5;
+        let (first, last) = (whole(entry), whole(exit));
+        let accel = (self.accel * per_mm).round().max(1.0);
+        // In single precision like Marlin, because the last digit can decide about one step more.
+        let (rises, steps) = (accel as f32, self.steps as f32);
+        let square = |rate: u64| rate as f32 * rate as f32;
+        let ramp = |slow: u64| match build.reworked() {
+            true => (square(nominal) - square(slow)) * (0.5 / rises),
+            false => (square(nominal) - square(slow)) / (rises * 2.0),
+        };
+        // Older versions can plan a move to end faster than it goes. It doesn't speed up for that.
+        let (up, down) = (ramp(first), ramp(last).max(0.0));
+        let (mut speeds_up, mut brakes) = match since_2_1_3 {
+            true => (up.ceil().max(0.0), down.ceil()),
+            false => (up.ceil().max(0.0), down.floor()),
+        };
+        let mut peak = nominal;
+        if speeds_up + brakes > steps {
+            let slower = square(last.min(nominal)) - square(first);
+            let middle = match build.reworked() {
+                true => (steps + up - down) * 0.5,
+                false => (rises * 2.0 * steps + slower) / (rises * 4.0),
+            };
             let middle = match since_2_1_3 {
                 true => middle.round(),
                 false => middle.ceil(),
             };
-            speeds_up = middle.clamp(0.0, self.steps);
-            brakes = self.steps - speeds_up;
-        }
-        // An S-curve takes as long as a straight ramp, but has to know where it ends.
-        let peak = match build.s_curves && speeds_up + brakes >= self.steps {
-            true => (first * first + 2.0 * accel * speeds_up)
-                .sqrt()
-                .min(nominal),
-            false => nominal,
-        };
-        let change = |from: f64, to: f64| {
-            let pace = accel / (to - from).abs();
-            move |elapsed: f64| {
-                let t = (elapsed * pace).min(1.0);
-                let done = match build.s_curves {
-                    true => t * t * t * (10.0 - t * (15.0 - 6.0 * t)),
-                    false => t,
-                };
-                from + (to - from) * done
+            speeds_up = middle.clamp(0.0, steps);
+            brakes = steps - speeds_up;
+            peak = (square(first) + 2.0 * rises * speeds_up).sqrt() as u64;
+            if since_2_1_3 {
+                peak = peak.min(nominal);
             }
+        }
+        let pace = (accel as f32 * (0x100_0000 as f32 / TIMER as f32)) as u64;
+        let ramp = |from: u64, to: u64| match build.s_curves {
+            true => Ramp::curve(from, to, accel as u64),
+            false => Ramp::Straight { from, to, pace },
         };
-        // The first step goes at the entry speed. Older versions go on speeding up for one step more.
-        let speeds_up = match since_2_1_3 {
-            true => (speeds_up - 1.0).max(0.0),
-            false => speeds_up.min(self.steps - 1.0),
-        };
-        let brakes = match since_2_1_3 {
-            true => brakes.min(self.steps - 1.0),
-            false => (brakes - 1.0).max(0.0),
-        };
-        let cruises = self.steps - 1.0 - speeds_up - brakes;
 
-        let mut time = 1.0 / first;
+        // From here on it counts runs of the interrupt instead of steps.
+        let smoothing = build.smoothing(nominal);
+        let ticks = |rate: u64| TIMER / (rate << smoothing);
+        let runs = (steps as u64) << smoothing;
+        // Older versions go on speeding up for one more, and start to brake one later.
+        let late = u64::from(!since_2_1_3);
+        let speeds_up = (((speeds_up as u64) << smoothing) + late).min(runs);
+        let brakes_from = (((steps - brakes) as u64) << smoothing) + late;
+
         let mut rate = first;
+        // The timer counts from 0 up to the number it gets, which takes a tick more than Marlin thinks.
+        let mut total = ticks(first) + 1;
         let mut elapsed = match build.version {
-            _ if since_2_1_3 => time * 0.5,
-            v if v >= [2, 1, 1, 0] => time,
-            _ => 0.0,
+            _ if since_2_1_3 => ticks(first) / 2,
+            v if v >= [2, 1, 1, 0] => ticks(first),
+            _ => 0,
         };
-        let speed_up = change(first, peak);
-        for _ in 0..speeds_up as u64 {
-            rate = speed_up(elapsed);
-            time += 1.0 / rate;
-            elapsed += 1.0 / rate;
+        let mut braked = elapsed;
+        let mut more = self.pressure.interrupts(first, ticks(first), 1.0);
+        let faster = ramp(first, if build.s_curves { peak } else { nominal });
+        for _ in 1..speeds_up {
+            rate = faster.rate(elapsed);
+            let step = ticks(rate);
+            total += step + 1;
+            more += self.pressure.interrupts(rate, step, 1.0);
+            elapsed += step;
+            braked = 0;
         }
-        let top = if cruises > 0.0 { nominal } else { rate };
-        time += cruises / nominal;
+        let done = speeds_up.max(1);
+        let cruises = brakes_from.clamp(done, runs) - done;
+        let cruise_ticks = ticks(nominal);
+        total += cruises * (cruise_ticks + 1);
+        more += cruises as f64 * self.pressure.interrupts(nominal, cruise_ticks, 0.0);
+        if cruises > 0 {
+            braked = cruise_ticks / 2;
+        }
+        let top = if cruises > 0 { nominal } else { rate };
         // The newer versions brake from the speed they cruise at, starting half a step in.
-        elapsed = 0.0;
-        if since_2_1_3 {
-            rate = top;
-            if cruises > 0.0 || speeds_up == 0.0 {
-                elapsed = 0.5 / rate;
-            }
+        let from = match (build.s_curves, since_2_1_3) {
+            (true, _) => peak,
+            (_, true) => top,
+            _ => rate,
+        };
+        let slower = ramp(from, last);
+        elapsed = if since_2_1_3 { braked } else { 0 };
+        for _ in done + cruises..runs {
+            rate = slower.rate(elapsed);
+            let step = ticks(rate);
+            total += step + 1;
+            elapsed += step;
+            more += self.pressure.interrupts(rate, step, -1.0);
         }
-        let brake = change(if build.s_curves { peak } else { rate }, last);
-        for _ in 0..brakes as u64 {
-            rate = brake(elapsed);
-            time += 1.0 / rate;
-            elapsed += 1.0 / rate;
-        }
-        (time, top / per_mm, cruises / nominal)
+        let seconds = |ticks: f64| ticks / TIMER as f64;
+        (
+            seconds(total as f64 + more),
+            top as f64 / per_mm,
+            seconds((cruises * (cruise_ticks + 1)) as f64),
+        )
     }
 }
 
-/// What the corner after a move depends on.
+/// What the corner after a move depends on. Speeds are in single precision, because they end up as a whole number of
+/// steps a second. Corners at a round speed are common, and there the last digit decides about one more.
 pub(crate) struct Last {
     /// Direction, including the extruder's.
     pub unit: [f64; 4],
     /// Speed of each motor.
-    pub speed: [f64; 4],
-    pub nominal: f64,
+    pub speed: [f32; 4],
+    pub nominal: f32,
     /// Speed from which the motors can stop at once.
-    pub safe: f64,
+    pub safe: f32,
     /// Whether it printed. Only Prusa's firmware asks.
     pub prints: bool,
 }
@@ -807,31 +1083,12 @@ pub struct Buffer {
 impl Buffer {
     /// Finish the first move, and start on the next.
     fn advance(&mut self, plan: &mut Plan) {
-        if !self.moving {
-            self.start();
-        }
         let block = self.queue.pop_front().expect("something is queued");
         let exit2 = self.queue.front().map_or(block.rest2, |next| next.entry2);
-        let (entry2, exit2) = (block.entry2.max(block.rest2), exit2.max(block.rest2));
-        let (time, top, cruise) = block.step_through(entry2.sqrt(), exit2.sqrt(), self.build);
+        let [entry, exit] = [block.entry2, exit2].map(|v2| (v2 as f32).sqrt());
+        let (time, top, cruise) = block.step_through(entry, exit, &self.build);
         plan.add(&block.ask, time, top, cruise);
         self.moving = !self.queue.is_empty();
-        if self.moving {
-            self.start();
-        }
-    }
-
-    /// The first move sets off, which settles how fast it ends: it may have been too slow to reach the
-    /// speed that the next one could start at. Marlin doesn't check that if it can get to its own top speed.
-    fn start(&mut self) {
-        let block = &self.queue[0];
-        let (gain2, reach2) = (block.gain2(), block.entry2 + block.gain2());
-        if block.nominal2 <= gain2 {
-            return;
-        }
-        if let Some(next) = self.queue.get_mut(1) {
-            next.entry2 = next.entry2.min(reach2);
-        }
     }
 
     /// Queue a move, or a piece of one whose length is known already.
@@ -845,18 +1102,25 @@ impl Buffer {
         let steps = from_fn(|i| target[i] - self.position[i]);
         let count = l.motors.of(steps).map(f64::abs);
         let most = count.iter().fold(0.0, |a: f64, b| a.max(*b));
-        if most < MIN_STEPS {
+        if most < self.build.min_steps {
             return;
         }
         self.position = target;
         self.exact = to.to;
-        let d: [f64; 4] = from_fn(|i| steps[i] / l.steps[i]);
+        // In single precision like Marlin. At a round speed that can decide whether steps take a tick more or less.
+        let single: [f32; 4] = from_fn(|i| steps[i] as f32 * (1.0 / l.steps[i] as f32));
+        let d = single.map(f64::from);
         let axes = count[X].max(count[Y]).max(count[Z]);
-        let [x, y, z, _] = if delta { piece } else { d };
-        let dist = match axes >= MIN_STEPS {
-            true => length.unwrap_or((x * x + y * y + z * z).sqrt()),
-            false => d[E].abs(),
+        let [x, y, z, _] = if delta {
+            piece.map(|d| d as f32)
+        } else {
+            single
         };
+        let single = match axes >= self.build.min_steps {
+            true => length.map_or((x * x + y * y + z * z).sqrt(), |mm| mm as f32),
+            false => single[E].abs(),
+        };
+        let dist = f64::from(single);
         let ask = plan.ask(&exact, dist, to.speed);
         // A move still has to wait until a place comes free.
         while self.queue.len() >= l.buffer - 1 {
@@ -868,14 +1132,25 @@ impl Buffer {
             true => l.min_speed,
             false => l.min_travel_speed,
         };
-        let mut nominal = ask.speed.max(slowest);
-        let time = dist / nominal;
-        if !delta && (2..l.buffer / 2).contains(&waiting) && time < l.min_segment_time {
+        // This is how Marlin applies M220, and at 100% it can still change the last digit.
+        let speed = ask.speed as f32 * 0.01 * 100.0;
+        // How many moves like this one would fit in a second.
+        let mut fit_in = speed.max(slowest.max(self.build.lowest_speed) as f32) * (1.0 / single);
+        if !delta && (2..l.buffer / 2).contains(&waiting) {
             // Slow short moves down while the buffer is still filling up. Deltas would do that all the time.
-            nominal = dist / (time + 2.0 * (l.min_segment_time - time) / waiting as f64);
+            let time = (1e6 / fit_in).round() as i64;
+            let short = (l.min_segment_time * 1e6).round() as i64 - time;
+            if short > 0 {
+                fit_in = 1e6 / (time + 2 * short / waiting as i64) as f32;
+            }
         }
-        let rate = l.motors.as_limited(&self.build).of(d).map(|d| d / dist);
-        nominal *= fit(&rate.map(|r| r * nominal), &l.speed);
+        let limited = l.motors.as_limited(&self.build).of(d);
+        let rate = limited.map(|d| d / dist);
+        let speed = limited.map(|d| d as f32 * fit_in);
+        let slower = fit(&speed, &l.speed);
+        let speed = speed.map(|v| v * slower);
+        let nominal = single * fit_in * slower;
+        let nominal_rate = (most as f32 * fit_in).ceil() * slower;
 
         let mut accel = l.retract_accel;
         let mut advance = 0.0;
@@ -902,26 +1177,32 @@ impl Buffer {
                 accel = accel.min(jump / (k * filament));
                 advance = k;
             }
-            for (i, most) in l.accel.iter().enumerate() {
-                accel = accel.min(most * l.steps[i] * dist / count[i]);
+            for (i, limit) in l.accel.iter().enumerate() {
+                let limit = limit * l.steps[i] * dist / count[i];
+                let rate = accel * most / dist;
+                if accel > limit && !self.build.overlooks(i, rate, &count, most, &l) {
+                    accel = limit;
+                }
             }
         }
 
         let steps_per_mm = most / dist;
-        let nominal2 = nominal * nominal;
-        // The older planner stops at 0.05 mm/s, but never steps slower than 120 times a second.
+        let nominal2 = f64::from(nominal).powi(2);
+        // The older planner stops at 0.05 mm/s.
         let since_2_1_3 = self.build.since_2_1_3();
-        let (stop2, rest2) = if since_2_1_3 {
-            let first_step2 = (0.5 * accel / steps_per_mm).min(nominal2);
-            (first_step2, first_step2)
-        } else {
-            (0.0025, (120.0 / steps_per_mm).powi(2))
+        let stop2 = match since_2_1_3 {
+            true => (0.5 * accel / steps_per_mm).min(nominal2),
+            false => 0.0025,
         };
-        let speed = rate.map(|r| r * nominal);
-        let size = dot(&rate, &rate).sqrt();
+        // Before 2.0.6 the extruder didn't count for the length of this.
+        let cartesian = matches!(l.motors, Motors::Cartesian);
+        let size = match cartesian && self.build.version < [2, 0, 6, 0] {
+            true => 1.0,
+            false => dot(&rate, &rate).sqrt(),
+        };
         let unit = rate.map(|r| r / size);
         let safe = match l.corner {
-            Corner::Jerk(jerk) => nominal * fit(&speed, &jerk),
+            Corner::Jerk(jerk) => safe_speed(&speed, nominal, &jerk),
             Corner::Deviation(_) => 0.0,
         };
         let max_entry2 = match (l.corner, &self.last) {
@@ -931,9 +1212,9 @@ impl Buffer {
                     unit,
                     accel,
                     rest2: stop2,
-                    curve: to.curve.as_ref(),
+                    curve: to.curve.as_ref().filter(|_| self.build.reworked()),
                 };
-                let nominals = nominal2.min(last.nominal * last.nominal);
+                let nominals = nominal2.min(f64::from(last.nominal).powi(2));
                 self.deviation2(mm, &corner, last).min(nominals)
             }
             (Corner::Jerk(mut jerk), Some(last)) if since_2_1_3 => {
@@ -941,11 +1222,13 @@ impl Buffer {
                     jerk[E] += self.eased;
                 }
                 let shared = nominal.min(last.nominal);
-                let jump = from_fn(|i| rate[i] * shared - last.speed[i] * shared / last.nominal);
-                (shared * fit(&jump, &jerk)).powi(2)
+                let (scale, old) = (shared / nominal, shared / last.nominal);
+                let jump = from_fn(|i| speed[i] * scale - last.speed[i] * old);
+                (shared * fit(&jump, &jerk)).powi(2).into()
             }
             (Corner::Jerk(jerk), Some(last)) => {
-                jerk_corner(&speed, nominal, safe, last, &jerk).0.powi(2)
+                let (corner, _) = jerk_corner(&speed, nominal, safe, last, &jerk);
+                corner.powi(2).into()
             }
             (_, None) => 0.0,
         };
@@ -957,20 +1240,44 @@ impl Buffer {
             safe,
             prints: d[E] > 0.0,
         });
+        let pressure = match advance > 0.0 {
+            false => Pressure::Off,
+            true if self.build.version < [2, 1, 1, 0] => {
+                Pressure::Steps(advance * rate[E] * accel * l.steps[E])
+            }
+            true => {
+                // Four to eight times as often as the extruder steps, or as often as the busiest motor.
+                let halved = (most / (8.0 * count[E])).log2().floor() + 1.0;
+                Pressure::Share {
+                    share: 0.5f64.powf(halved.max(0.0)),
+                    added: advance * accel * steps_per_mm,
+                }
+            }
+        };
         self.queue.push_back(Block {
             ask,
+            pressure,
             dist,
             steps: most,
             accel,
             nominal2,
-            rest2,
+            nominal_rate: nominal_rate as u64,
+            rest2: stop2,
             max_entry2: max_entry2.max(stop2),
             entry2: stop2,
         });
         // Pieces of an arc know that more is coming.
-        let exit2 = to.curve.filter(|c| c.left > 0.0).map_or(stop2, |c| {
+        let more = |c: &gcode::Curve| c.left > 0.0 && self.build.reworked();
+        let exit2 = to.curve.filter(more).map_or(stop2, |c| {
             let accel = l.accel[X].min(l.accel[Y]);
-            let speed = l.speed[X].min(l.speed[Y]).min(ask.speed);
+            // Some versions took the acceleration of Y for its speed here.
+            let version = self.build.version;
+            let mixed_up = ([2, 1, 1, 0]..=[2, 1, 2, 0]).contains(&version);
+            let y = match mixed_up || version == [2, 0, 9, 5] {
+                true => l.accel[Y],
+                false => l.speed[Y],
+            };
+            let speed = l.speed[X].min(y).min(ask.speed);
             let turn2 = accel * c.radius as f64;
             (speed * speed)
                 .min(turn2)
@@ -980,11 +1287,12 @@ impl Buffer {
         self.look_back(exit2);
     }
 
-    /// Walk back from the newest move, and raise how fast each can start as far as braking allows. Like Marlin,
-    /// don't slow down a move that got to its top entry speed, even if an arc promised more room to brake than
-    /// there is.
+    /// Walk back from the newest move, and raise how fast each can start as far as braking allows. Then walk forward,
+    /// because the one before may be too short to get that fast. Like Marlin, don't slow a move down again once
+    /// either of its limits is reached, even if an arc promised more room to brake than there is.
     fn look_back(&mut self, mut exit2: f64) {
         let settled = if self.moving { 2 } else { 1 };
+        let mut raised = self.queue.len();
         for block in self.queue.iter_mut().skip(settled).rev() {
             let entry2 = block.max_entry2.min(exit2 + block.gain2());
             if entry2 == block.entry2 || block.entry2 == block.max_entry2 {
@@ -992,6 +1300,18 @@ impl Buffer {
             }
             block.entry2 = entry2;
             exit2 = entry2;
+            raised -= 1;
+        }
+        for i in raised..self.queue.len() {
+            let before = &self.queue[i - 1];
+            let (gain2, reach2) = (before.gain2(), before.entry2 + before.gain2());
+            // Marlin doesn't check this after a move that can get to its own top speed.
+            let check = before.nominal2 > gain2;
+            let block = &mut self.queue[i];
+            if check && reach2 < block.entry2 {
+                block.entry2 = reach2.max(block.rest2);
+                block.max_entry2 = block.entry2;
+            }
         }
     }
 
@@ -1020,6 +1340,15 @@ impl Buffer {
         let cos = cos.max(-0.999999);
         let sin_half = (0.5 * (1.0 - cos)).sqrt();
         let corner2 = accel * mm * sin_half / (1.0 - sin_half);
+        if self.build.version < [2, 0, 6, 0] && m.dist < 1.0 {
+            // What Marlin had for this angle back then, a bit on the safe side.
+            let rough = (-40f64.to_radians() * cos * cos - 50f64.to_radians()) * cos + PI / 2.0;
+            let left = PI - (rough - 0.18);
+            return match left < PI / 4.0 {
+                true => corner2.min(m.dist / left * accel),
+                false => corner2,
+            };
+        }
         if m.dist >= 1.0 || cos >= -FRAC_1_SQRT_2 {
             return corner2;
         }
@@ -1035,7 +1364,7 @@ struct Corner2<'a> {
     unit: [f64; 4],
     accel: f64,
     rest2: f64,
-    curve: Option<&'a gcode::Curve>,
+    curve: Option<&'a Curve>,
 }
 
 pub(crate) fn dot(a: &[f64; 4], b: &[f64; 4]) -> f64 {
@@ -1043,19 +1372,35 @@ pub(crate) fn dot(a: &[f64; 4], b: &[f64; 4]) -> f64 {
 }
 
 /// Largest factor up to 1 that keeps every speed within its limit.
-pub(crate) fn fit(speeds: &[f64; 4], limits: &[f64; 4]) -> f64 {
-    let ratios = speeds.iter().zip(limits).map(|(v, most)| most / v.abs());
-    ratios.fold(1.0, f64::min)
+pub(crate) fn fit(speeds: &[f32; 4], limits: &[f64; 4]) -> f32 {
+    let ratios = speeds.iter().zip(limits);
+    let ratios = ratios.map(|(v, most)| *most as f32 / v.abs());
+    ratios.fold(1.0, f32::min)
+}
+
+/// The speed from which all motors can stop at once, by the same steps as Marlin.
+pub(crate) fn safe_speed(speed: &[f32; 4], nominal: f32, jerk: &[f64; 4]) -> f32 {
+    let mut safe = nominal;
+    for (v, most) in speed.iter().zip(jerk) {
+        let (v, most) = (v.abs(), *most as f32);
+        if v > most {
+            safe = match safe < nominal {
+                true => safe.min(nominal * most / v),
+                false => nominal * (most / v),
+            };
+        }
+    }
+    safe
 }
 
 /// The corner rule from Průša's firmware, which Marlin used until 2.1.2. Also says if it is as good as a stop.
 pub(crate) fn jerk_corner(
-    speed: &[f64; 4],
-    nominal: f64,
-    safe: f64,
+    speed: &[f32; 4],
+    nominal: f32,
+    safe: f32,
     last: &Last,
     jerk: &[f64; 4],
-) -> (f64, bool) {
+) -> (f32, bool) {
     let shared = nominal.min(last.nominal);
     let slowdown = shared / last.nominal;
     let mut factor = 1.0;
@@ -1067,8 +1412,9 @@ pub(crate) fn jerk_corner(
             // A motor that turns around only counts its faster side.
             exit.abs().max(entry.abs())
         };
-        if jump > jerk[i] {
-            factor *= jerk[i] / jump;
+        let most = jerk[i] as f32;
+        if jump > most {
+            factor *= most / jump;
         }
     }
     let corner = shared * factor;
@@ -1090,8 +1436,12 @@ impl Planner for Buffer {
     }
 
     fn go(&mut self, to: &gcode::Move, plan: &mut Plan) {
+        // Before 2.0.6 pieces of an arc were planned as if they were 1 mm long. From 2.0.5.3 on, except for the last.
+        let last = |c: &Curve| c.left == 0.0 && self.build.version >= [2, 0, 5, 3];
+        let old = |c: &&Curve| !self.build.real_arcs && !last(c);
+        let length = to.curve.as_ref().filter(old).map(|_| ARC_PIECE[1].into());
         let Motors::Delta(delta) = &self.limits.motors else {
-            return self.push(to, None, plan);
+            return self.push(to, length, plan);
         };
         if delta.carriages(to.to).iter().any(|height| height.is_nan()) {
             plan.unreachable += 1;
@@ -1101,7 +1451,7 @@ impl Planner for Buffer {
         let from = self.piece;
         let d: [f64; 4] = from_fn(|i| to.to[i] - from[i]);
         let across = d[X] != 0.0 || d[Y] != 0.0;
-        let (mut pieces, mut length) = (1.0, None);
+        let (mut pieces, mut length) = (1.0f32, length);
         if to.curve.is_none() && (across || self.build.since_2_1_3()) {
             // In single precision, like Marlin, because the last digit often decides if there is one piece more.
             let [x, y, z] = [X, Y, Z].map(|i| to.to[i] as f32 - from[i] as f32);
@@ -1114,12 +1464,15 @@ impl Planner for Buffer {
             }
             let speed = plan.ask(&d, dist.into(), to.speed).speed as f32;
             let whole = (delta.pieces as f32 * (dist / speed)).floor().max(1.0);
-            (pieces, length) = (whole.into(), Some((dist / whole).into()));
+            (pieces, length) = (whole, Some((dist / whole).into()));
         }
-        for n in 1..pieces as usize {
-            let share = n as f64 / pieces;
+        // Marlin adds them up in single precision, which can decide if one is too short to count.
+        let mut at = from.map(|v| v as f32);
+        let part: [f32; 4] = from_fn(|i| (to.to[i] as f32 - at[i]) * (1.0 / pieces));
+        for _ in 1..pieces as usize {
+            at = from_fn(|i| at[i] + part[i]);
             let piece = gcode::Move {
-                to: from_fn(|i| from[i] + d[i] * share),
+                to: at.map(f64::from),
                 ..*to
             };
             self.push(&piece, length, plan);

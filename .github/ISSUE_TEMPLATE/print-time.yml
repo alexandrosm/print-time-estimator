@@ -21,6 +21,6 @@ body:
   - type: textarea
     attributes:
       label: The G-code and the printer's settings
-      description: Attach both files, zipped if GitHub refuses them. A config.g can hold passwords, so take those out first.
+      description: Attach both files, zipped if GitHub refuses them. For a Bambu the G-code is enough. A config.g can hold passwords, so take those out first.
     validations:
       required: true

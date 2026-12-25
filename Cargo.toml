@@ -1,6 +1,6 @@
 [package]
 name = "print-time-estimator"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
 license = "GPL-3.0-only"
@@ -9,6 +9,7 @@ repository = "https://github.com/alexandrosm/print-time-estimator"
 
 [dependencies]
 glob = "0.3"
+miniz_oxide = "0.8"
 serde_json = "1"
 
 [profile.release]

@@ -117,8 +117,16 @@ impl Plan {
     }
 
     /// Count time in which nothing moves.
-    pub fn pause(&mut self, seconds: f64) {
-        self.groups[PAUSES].time += seconds;
+    pub fn pause(&mut self, group: usize, seconds: f64) {
+        self.make_room(group);
+        self.groups[group].time += seconds;
+    }
+
+    /// Groups are made while the file is read.
+    pub(crate) fn make_room(&mut self, group: usize) {
+        if group >= self.groups.len() {
+            self.groups.resize(group + 1, Tally::default());
+        }
     }
 
     /// Count a move that speeds up, cruises and brakes at one acceleration. Speeds are given squared. Returns how

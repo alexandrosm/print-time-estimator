@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 
 use crate::gcode::{self, apply, Arc, Command, Reader, E, X, Y, Z};
-use crate::marlin::{dot, fit, jerk_corner, setting, Corner, Last, WAITS};
-use crate::plan::{ramp, Ask, Kind, Plan};
+use crate::marlin::{dot, fit, jerk_corner, safe_speed, setting, Corner, Last, WAITS};
+use crate::plan::{ramp, Ask, Kind, Plan, PAUSES};
 use crate::{Firmware, Planner, Raise};
 
 /// How many moves fit in the queue, counting those under way.
@@ -73,6 +73,9 @@ struct Model {
 
 /// The most that M205 can be set to, normally and in stealth mode.
 const MOST_JERK: [[f64; 4]; 2] = [[10.0, 10.0, 2.0, 10.0], [8.0, 8.0, 2.0, 10.0]];
+
+/// Before 6.5.1 the others took corners by M205 X, Y, Z and E too.
+const OLD_JERK: [f64; 4] = [8.0, 8.0, 2.0, 5.0];
 
 /// From include/marlin/Configuration_*.h.
 const MODELS: [Model; 7] = [
@@ -313,6 +316,17 @@ impl Buddy {
             .ok_or_else(|| format!("this tool doesn't know the Prusa {name} yet"))?;
         printer.name = name.into();
         let codes: Vec<_> = text.lines().filter_map(setting).collect();
+        let mut corners = codes.iter().filter(|c| c.starts_with("M205 "));
+        let version = text.split("Prusa-Firmware-Buddy ").nth(1);
+        let version: Vec<u32> = version
+            .unwrap_or_default()
+            .split(|c: char| !c.is_ascii_digit())
+            .map_while(|n| n.parse().ok())
+            .collect();
+        let old = !version.is_empty() && version < vec![6, 5, 1];
+        if printer.model.jerk.is_none() && corners.next().map_or(old, |c| !c.contains('J')) {
+            printer.limits.corner = Corner::Jerk(OLD_JERK);
+        }
         // Older versions don't have this limit.
         if !codes
             .iter()
@@ -656,7 +670,7 @@ impl Ring {
             if self.settled.is_empty() {
                 self.stalled = false;
                 self.done = Mark::default();
-                plan.pause(self.limits.lead().1);
+                plan.pause(PAUSES, self.limits.lead().1);
             }
             return;
         }
@@ -728,7 +742,7 @@ impl Ring {
 
     fn push(&mut self, to: &gcode::Move, plan: &mut Plan) {
         let l = self.limits;
-        let target: [f64; 4] = from_fn(|i| (to.to[i] * l.steps[i] * PER_STEP).round());
+        let target: [f64; 4] = from_fn(|i| gcode::nearest_step(to.to[i], l.steps[i] * PER_STEP));
         let count: [f64; 4] = from_fn(|i| target[i] - self.position[i]);
         if count.iter().all(|n| n.abs() < MIN_STEPS * PER_STEP) {
             return;
@@ -759,8 +773,8 @@ impl Ring {
             speeds[X] = speeds[X].abs() + speeds[Y].abs();
             speeds[Y] = 0.0;
         }
-        nominal *= fit(&speeds, &l.speed);
-        let speed = rate.map(|r| r * nominal);
+        nominal *= f64::from(fit(&speeds.map(|v| v as f32), &l.speed));
+        let speed = rate.map(|r| (r * nominal) as f32);
         let nominal2 = nominal * nominal;
 
         let mut accel = l.retract_accel;
@@ -785,7 +799,7 @@ impl Ring {
         };
         let unit = exact.map(|d| d / size);
         let safe = match l.corner {
-            Corner::Jerk(jerk) => nominal * fit(&speed, &jerk),
+            Corner::Jerk(jerk) => safe_speed(&speed, nominal as f32, &jerk),
             Corner::Deviation(_) => 0.0,
         };
         // With nothing left that can still change, it has to start from rest.
@@ -794,17 +808,18 @@ impl Ring {
             (Corner::Deviation(mm), Some(last)) => self
                 .deviation2(mm, dist, &unit, accel, last)
                 .min(nominal2)
-                .min(last.nominal * last.nominal),
+                .min(f64::from(last.nominal).powi(2)),
             (Corner::Jerk(jerk), Some(last)) => {
-                jerk_corner(&speed, nominal, safe, last, &jerk).0.powi(2)
+                let (corner, _) = jerk_corner(&speed, nominal as f32, safe, last, &jerk);
+                corner.powi(2).into()
             }
-            (Corner::Jerk(_), None) => safe * safe,
+            (Corner::Jerk(_), None) => f64::from(safe * safe),
             (Corner::Deviation(_), None) => 0.0,
         };
         self.last = Some(Last {
             unit,
             speed,
-            nominal,
+            nominal: nominal as f32,
             safe,
             prints: self.prints(&d),
         });
